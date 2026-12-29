@@ -71,4 +71,14 @@ class PromptAndVendorTest {
         assertEquals(SwitchVendor.H3C, h3cCtx.vendor)
         assertEquals("S5130S-28P-EI", h3cCtx.model)
     }
+
+    @Test
+    fun identifiesFtdiFt232rAndCommonUsbChips() {
+        val ft232r = com.switchconsole.ai.transport.UsbSerialTransport.identifyChipLabel(0x0403, 0x6001, "FtdiSerialDriver")
+        assertTrue(ft232r.contains("FT232R"))
+        val ch340 = com.switchconsole.ai.transport.UsbSerialTransport.identifyChipLabel(0x1A86, 0x7523, "Ch34xSerialDriver")
+        assertTrue(ch340.contains("CH340"))
+        val cp2102 = com.switchconsole.ai.transport.UsbSerialTransport.identifyChipLabel(0x10C4, 0xEA60, "Cp21xxSerialDriver")
+        assertTrue(cp2102.contains("CP2102"))
+    }
 }

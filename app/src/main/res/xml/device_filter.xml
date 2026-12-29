@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- FTDI: FT232RL / FT2232 / FT4232 / FT231X -->
+    <!-- Priority: FTDI FT232R / FT232RL (VID 0x0403 = 1027, PID 0x6001 = 24577) -->
+    <usb-device vendor-id="1027" product-id="24577" />
+    <!-- All other FTDI chips: FT231X / FT2232 / FT4232 / FT232H -->
     <usb-device vendor-id="1027" />
     <!-- WCH: CH340 / CH341 / CH9102 -->
     <usb-device vendor-id="6790" />

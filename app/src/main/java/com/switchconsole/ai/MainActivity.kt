@@ -6,9 +6,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -43,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.switchconsole.ai.model.AiWorkflowPhase
+import com.switchconsole.ai.model.ConnectionState
 import com.switchconsole.ai.ui.MainViewModel
 import com.switchconsole.ai.ui.components.ChangeConfirmationDialog
 import com.switchconsole.ai.ui.components.ConnectionDialog
@@ -64,8 +67,7 @@ class MainActivity : ComponentActivity() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
-                    viewModel.refreshDevices()
-                    viewModel.showToast("检测到 USB 串口线已插入，点击顶部状态栏即可一键连接")
+                    handleUsbAttachedIntent(intent)
                 }
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                     viewModel.refreshDevices()
@@ -90,10 +92,48 @@ class MainActivity : ComponentActivity() {
             registerReceiver(usbEventReceiver, filter)
         }
 
+        // Plug-and-play: if launched directly by plugging in FTDI FT232R / USB Console cable, auto-connect!
+        if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+            handleUsbAttachedIntent(intent)
+        }
+
         setContent {
             SwitchConsoleTheme {
+                val connState by viewModel.connectionState.collectAsState()
+                LaunchedEffect(connState) {
+                    if (connState is ConnectionState.Connected) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                }
                 SwitchConsoleApp(viewModel = viewModel)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+            handleUsbAttachedIntent(intent)
+        }
+    }
+
+    private fun handleUsbAttachedIntent(intent: Intent) {
+        viewModel.refreshDevices()
+        val device = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+        }
+        if (device != null) {
+            viewModel.showToast("检测到 USB 串口线插入，正在自动连接...")
+            viewModel.connectUsb(deviceId = device.deviceId)
+        } else {
+            viewModel.showToast("检测到 USB 串口线已插入，正在自动扫描连接...")
+            viewModel.connectUsb()
         }
     }
 

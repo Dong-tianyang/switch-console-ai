@@ -4,8 +4,13 @@
 
 ## 核心特性
 
-### 1. 免 Root USB 串口与多形态接入
-- 基于 [`usb-serial-for-android`](https://github.com/mik3y/usb-serial-for-android) 实现免 Root 串口读写，兼容 **FTDI (FT232RL)、WCH CH340/CH341、CP2102、PL2303、USB CDC/ACM**。
+### 1. 免 Root USB 串口与多形态接入（优先适配 FTDI FT232R）
+- 基于 [`usb-serial-for-android`](https://github.com/mik3y/usb-serial-for-android) 实现免 Root 有线直连串口读写，**优先适配实测线材 FTDI FT232R / FT232RL（VID `0x0403` / PID `0x6001`）**：
+  - **插线即用**：有线串口线一端接交换机 Console 口、一端插手机授权后，App 自动建立连接并探测交换机品牌指纹；
+  - **FT232R 硬件联调优化**：打开与切换波特率时自动拉高 `DTR/RTS` 并执行 `purgeHwBuffers(true, true)` 清理芯片 FIFO 杂波；
+  - **9600 bps 防丢字节节流**：低速波特率下分片发送（≤48 字节/片），避免老款交换机 Console 口 UART FIFO 溢出；
+  - 连接期间自动保持屏幕常亮。
+- 同时完整兼容 **WCH CH340/CH341/CH9102、Silicon Labs CP2102/CP210x、Prolific PL2303、USB CDC/ACM**。
 - 默认 `9600 8N1`，支持一键切换与自动试探 `115200`。
 - 预留并实现了 **蓝牙串口（SPP/RFCOMM）** 扩展通道。
 - 内置 **6 品牌离线仿真交换机**（华为 VRP、华三 Comware V7、中兴 ZXR10 V3、中兴 ZXR10 V2、思科 IOS-XE、锐捷 RGOS），无需物理 Console 线即可完整验收测试。

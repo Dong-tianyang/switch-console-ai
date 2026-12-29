@@ -46,18 +46,21 @@ class UsbSerialTransport(
     companion object {
         const val ACTION_USB_PERMISSION = "com.switchconsole.ai.USB_PERMISSION"
 
+        const val VID_FTDI = 0x0403
+        const val PID_FT232R = 0x6001
+
         private fun createExtendedProber(): UsbSerialProber {
             val customTable = ProbeTable().apply {
-                // Extra WCH CH340/CH341/CH9102 PIDs
+                // Priority: FTDI FT232R / FT232RL / FT231X / FT2232 / FT4232 / FT232H
+                addProduct(VID_FTDI, PID_FT232R, FtdiSerialDriver::class.java)
+                addProduct(VID_FTDI, 0x6010, FtdiSerialDriver::class.java)
+                addProduct(VID_FTDI, 0x6011, FtdiSerialDriver::class.java)
+                addProduct(VID_FTDI, 0x6014, FtdiSerialDriver::class.java)
+                addProduct(VID_FTDI, 0x6015, FtdiSerialDriver::class.java)
+                // WCH CH340/CH341/CH9102
                 addProduct(0x1A86, 0x7523, Ch34xSerialDriver::class.java)
                 addProduct(0x1A86, 0x5523, Ch34xSerialDriver::class.java)
                 addProduct(0x1A86, 0x55D4, CdcAcmSerialDriver::class.java)
-                // FTDI FT232RL / FT231X / FT2232
-                addProduct(0x0403, 0x6001, FtdiSerialDriver::class.java)
-                addProduct(0x0403, 0x6010, FtdiSerialDriver::class.java)
-                addProduct(0x0403, 0x6011, FtdiSerialDriver::class.java)
-                addProduct(0x0403, 0x6014, FtdiSerialDriver::class.java)
-                addProduct(0x0403, 0x6015, FtdiSerialDriver::class.java)
                 // Silicon Labs CP2102 / CP2104 / CP2105
                 addProduct(0x10C4, 0xEA60, Cp21xxSerialDriver::class.java)
                 addProduct(0x10C4, 0xEA70, Cp21xxSerialDriver::class.java)
@@ -73,12 +76,17 @@ class UsbSerialTransport(
 
         fun findAllDrivers(context: Context): List<UsbSerialDriver> {
             val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
-            val defaultDrivers = UsbSerialProber.getDefaultProber().findAllDrivers(usbManager)
             val customDrivers = createExtendedProber().findAllDrivers(usbManager)
+            val defaultDrivers = UsbSerialProber.getDefaultProber().findAllDrivers(usbManager)
             val merged = LinkedHashMap<Int, UsbSerialDriver>()
-            for (d in defaultDrivers) merged[d.device.deviceId] = d
-            for (d in customDrivers) merged.putIfAbsent(d.device.deviceId, d)
-            return merged.values.toList()
+            // Prefer custom prober first so FTDI FT232R always resolves to FtdiSerialDriver
+            for (d in customDrivers) merged[d.device.deviceId] = d
+            for (d in defaultDrivers) merged.putIfAbsent(d.device.deviceId, d)
+            // Sort FTDI FT232R devices to the front for immediate plug-and-play priority
+            return merged.values.sortedWith(
+                compareByDescending<UsbSerialDriver> { it.device.vendorId == VID_FTDI && it.device.productId == PID_FT232R }
+                    .thenByDescending { it is FtdiSerialDriver }
+            )
         }
 
         fun listDevices(context: Context): List<UsbDeviceSummary> {
@@ -97,15 +105,28 @@ class UsbSerialTransport(
             }
         }
 
-        private fun identifyChipFamily(driver: UsbSerialDriver, device: UsbDevice): String {
-            return when (driver) {
-                is FtdiSerialDriver -> "FTDI (FT232RL)"
-                is Ch34xSerialDriver -> "WCH CH340/CH341"
-                is Cp21xxSerialDriver -> "Silicon Labs CP2102"
-                is ProlificSerialDriver -> "Prolific PL2303"
-                is CdcAcmSerialDriver -> "USB CDC/ACM"
-                else -> "VID:0x${device.vendorId.toString(16)} PID:0x${device.productId.toString(16)}"
+        fun identifyChipLabel(vendorId: Int, productId: Int, driverClassName: String = ""): String {
+            if (vendorId == VID_FTDI || driverClassName.contains("Ftdi", ignoreCase = true)) {
+                return when (productId) {
+                    PID_FT232R -> "FTDI FT232R / FT232RL (优先适配)"
+                    0x6015 -> "FTDI FT231X"
+                    0x6010 -> "FTDI FT2232"
+                    0x6011 -> "FTDI FT4232"
+                    0x6014 -> "FTDI FT232H"
+                    else -> "FTDI USB-Serial"
+                }
             }
+            return when {
+                driverClassName.contains("Ch34", ignoreCase = true) || vendorId == 0x1A86 -> "WCH CH340/CH341"
+                driverClassName.contains("Cp21", ignoreCase = true) || vendorId == 0x10C4 -> "Silicon Labs CP2102"
+                driverClassName.contains("Prolific", ignoreCase = true) || vendorId == 0x067B -> "Prolific PL2303"
+                driverClassName.contains("CdcAcm", ignoreCase = true) -> "USB CDC/ACM"
+                else -> "VID:0x${vendorId.toString(16)} PID:0x${productId.toString(16)}"
+            }
+        }
+
+        private fun identifyChipFamily(driver: UsbSerialDriver, device: UsbDevice): String {
+            return identifyChipLabel(device.vendorId, device.productId, driver.javaClass.simpleName)
         }
     }
 
@@ -127,11 +148,11 @@ class UsbSerialTransport(
     override suspend fun connect(baudRate: Int): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             disconnect()
-            _state.value = ConnectionState.Connecting("正在扫描 USB Console 线...")
+            _state.value = ConnectionState.Connecting("正在扫描 USB Console 线 (优先 FTDI FT232R)...")
 
             val drivers = findAllDrivers(context)
             if (drivers.isEmpty()) {
-                val msg = "未检测到 USB 转串口设备，请确认已插入 Type-C Console 线并开启手机 OTG 功能。"
+                val msg = "未检测到 USB 转串口设备，请确认已将 FT232R/CH340/CP2102 Console 线插入手机并开启 OTG 功能。"
                 _state.value = ConnectionState.Error(msg)
                 return@withContext Result.failure(IOException(msg))
             }
@@ -144,7 +165,7 @@ class UsbSerialTransport(
 
             val device = driver.device
             if (!usbManager.hasPermission(device)) {
-                _state.value = ConnectionState.Connecting("等待 USB 权限授权...")
+                _state.value = ConnectionState.Connecting("等待 USB 权限授权 (${identifyChipFamily(driver, device)})...")
                 val granted = requestUsbPermission(device)
                 if (!granted) {
                     val msg = "用户未授予 USB 设备访问权限。"
@@ -171,15 +192,19 @@ class UsbSerialTransport(
                 UsbSerialPort.STOPBITS_1,
                 UsbSerialPort.PARITY_NONE
             )
+            // FTDI FT232R best practice: assert DTR/RTS and purge stale RX/TX hardware FIFOs
             runCatching { port.dtr = true }
             runCatching { port.rts = true }
+            runCatching { port.purgeHwBuffers(true, true) }
 
             serialPort = port
             currentBaudRate = baudRate
             activeLabel = identifyChipFamily(driver, device)
-            activeDetail = "${device.productName ?: "USB-Serial"} (${baudRate} 8N1)"
+            activeDetail = "${device.productName ?: "FT232R/USB-Serial"} (${baudRate} 8N1)"
 
-            val manager = SerialInputOutputManager(port, this@UsbSerialTransport)
+            val manager = SerialInputOutputManager(port, this@UsbSerialTransport).apply {
+                readBufferSize = 4096
+            }
             ioManager = manager
             ioExecutor.submit(manager)
 
@@ -243,7 +268,18 @@ class UsbSerialTransport(
         val port = serialPort
             ?: return@withContext Result.failure(IOException("USB 串口未连接"))
         return@withContext try {
-            port.write(data, 2000)
+            // Chunk long commands at <=48 bytes for 9600-bps switch Console ports (prevents UART FIFO overflow on older ZTE/Huawei)
+            val chunkSize = if (currentBaudRate <= 19200) 48 else 256
+            var offset = 0
+            while (offset < data.size) {
+                val end = minOf(offset + chunkSize, data.size)
+                val slice = if (offset == 0 && end == data.size) data else data.copyOfRange(offset, end)
+                port.write(slice, 2000)
+                offset = end
+                if (offset < data.size) {
+                    Thread.sleep(25)
+                }
+            }
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)
@@ -260,6 +296,9 @@ class UsbSerialTransport(
                 UsbSerialPort.STOPBITS_1,
                 UsbSerialPort.PARITY_NONE
             )
+            runCatching { port.dtr = true }
+            runCatching { port.rts = true }
+            runCatching { port.purgeHwBuffers(true, true) }
             currentBaudRate = baudRate
             activeDetail = activeDetail.replace(Regex("\\(\\d+ 8N1\\)"), "($baudRate 8N1)")
             _state.value = ConnectionState.Connected(
