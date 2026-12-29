@@ -1,0 +1,4 @@
+-keep class com.switchconsole.ai.model.** { *; }
+-keep class com.hoho.android.usbserial.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**

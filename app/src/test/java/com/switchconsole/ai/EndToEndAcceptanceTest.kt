@@ -1,0 +1,320 @@
+package com.switchconsole.ai
+
+import com.switchconsole.ai.ai.AiOrchestrator
+import com.switchconsole.ai.ai.LlmAssistantResponse
+import com.switchconsole.ai.ai.LlmClient
+import com.switchconsole.ai.ai.LlmToolCall
+import com.switchconsole.ai.model.AiWorkflowPhase
+import com.switchconsole.ai.model.LldpRiskLevel
+import com.switchconsole.ai.model.LlmConfig
+import com.switchconsole.ai.model.MockSwitchProfile
+import com.switchconsole.ai.model.SwitchVendor
+import com.switchconsole.ai.serial.ConsoleSessionManager
+import com.switchconsole.ai.storage.SnapshotRepository
+import com.switchconsole.ai.transport.MockSwitchTransport
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+/**
+ * 端到端验收测试（覆盖 PRD 第五节全部 4 个典型验收用例）：
+ * - 用例 1：多品牌识别（中兴 V3 / 华为）+ 先侦察后生成 + 确认下发 + 核验
+ * - 用例 2：华为 Trunk 口转 Access 冲突报错立即中止 + AI 自动纠错再确认完成切换
+ * - 用例 3：防误操作（LLDP 上联告警 + 取消零改动 + 语音“重启交换机”硬拦截）
+ * - 用例 4：只读查询免确认直接返回摘要并播报
+ */
+class EndToEndAcceptanceTest {
+
+    private val testConfig = LlmConfig(
+        baseUrl = "https://mock.local/v1",
+        apiKey = "sk-test",
+        model = "mock-model"
+    )
+
+    private class ScriptedLlmClient(
+        private val queue: ArrayDeque<LlmAssistantResponse>
+    ) : LlmClient {
+        override suspend fun chatWithTools(
+            config: LlmConfig,
+            messages: JSONArray,
+            tools: JSONArray
+        ): Result<LlmAssistantResponse> {
+            val next = queue.removeFirstOrNull()
+                ?: return Result.failure(IllegalStateException("No more scripted LLM responses"))
+            return Result.success(next)
+        }
+
+        override suspend fun testConnection(config: LlmConfig): Result<String> = Result.success("OK")
+    }
+
+    private fun toolResponse(callId: String, name: String, args: JSONObject): LlmAssistantResponse {
+        val rawMsg = JSONObject().apply {
+            put("role", "assistant")
+            put("content", "")
+            put(
+                "tool_calls",
+                JSONArray().put(
+                    JSONObject()
+                        .put("id", callId)
+                        .put("type", "function")
+                        .put(
+                            "function",
+                            JSONObject().put("name", name).put("arguments", args.toString())
+                        )
+                )
+            )
+        }
+        return LlmAssistantResponse(
+            content = "",
+            toolCalls = listOf(LlmToolCall(callId, name, args)),
+            rawMessageJson = rawMsg
+        )
+    }
+
+    @Test
+    fun acceptanceCase2_huaweiTrunkToAccessConflictAutoSelfCorrection() = runBlocking {
+        val snapFile = File.createTempFile("snaps_case2", ".json").apply { deleteOnExit() }
+        val session = ConsoleSessionManager()
+        val transport = MockSwitchTransport(MockSwitchProfile.HUAWEI_VRP)
+        session.connect(transport, baudRate = 9600, autoProbeBaud = false)
+
+        assertEquals(SwitchVendor.HUAWEI, session.deviceContext.value.vendor)
+        assertTrue(session.deviceContext.value.pagingDisabled)
+
+        // Scripted LLM:
+        // 1) Recon interface brief
+        // 2) Propose naive commands WITHOUT cleaning trunk VLANs (triggers Huawei conflict error!)
+        // 3) On error self-correction, propose cleaned commands + create VLAN 20
+        val llm = ScriptedLlmClient(
+            ArrayDeque(
+                listOf(
+                    toolResponse(
+                        "c1",
+                        "run_readonly_command",
+                        JSONObject().put("command", "display interface brief").put("purpose", "查真实接口全称")
+                    ),
+                    toolResponse(
+                        "c2",
+                        "propose_config_change",
+                        JSONObject()
+                            .put("target_interface", "GigabitEthernet0/0/1")
+                            .put("current_port_config", "port link-type trunk\nport trunk allow-pass vlan 10 30")
+                            .put("lldp_warning", "")
+                            .put(
+                                "commands",
+                                JSONArray(
+                                    listOf(
+                                        "system-view",
+                                        "interface GigabitEthernet0/0/1",
+                                        "port link-type access",
+                                        "port default vlan 20",
+                                        "return"
+                                    )
+                                )
+                            )
+                            .put(
+                                "rollback_commands",
+                                JSONArray(
+                                    listOf(
+                                        "system-view",
+                                        "interface GigabitEthernet0/0/1",
+                                        "port link-type trunk",
+                                        "port trunk allow-pass vlan 10 30",
+                                        "return"
+                                    )
+                                )
+                            )
+                            .put("rationale", "初次生成方案")
+                    ),
+                    toolResponse(
+                        "c3",
+                        "propose_config_change",
+                        JSONObject()
+                            .put("target_interface", "GigabitEthernet0/0/1")
+                            .put("current_port_config", "port link-type trunk\nport trunk allow-pass vlan 10 30")
+                            .put("lldp_warning", "")
+                            .put(
+                                "commands",
+                                JSONArray(
+                                    listOf(
+                                        "system-view",
+                                        "vlan 20",
+                                        "quit",
+                                        "interface GigabitEthernet0/0/1",
+                                        "undo port trunk allow-pass vlan all",
+                                        "port link-type access",
+                                        "port default vlan 20",
+                                        "return"
+                                    )
+                                )
+                            )
+                            .put(
+                                "rollback_commands",
+                                JSONArray(
+                                    listOf(
+                                        "system-view",
+                                        "interface GigabitEthernet0/0/1",
+                                        "undo port default vlan",
+                                        "port link-type trunk",
+                                        "port trunk allow-pass vlan 10 30",
+                                        "return"
+                                    )
+                                )
+                            )
+                            .put("rationale", "捕获华为 Trunk 冲突报错，已补充创建 VLAN 20 与清理原 Trunk 放行配置")
+                    )
+                )
+            )
+        )
+
+        val snapshotRepo = SnapshotRepository(snapFile)
+        val orchestrator = AiOrchestrator(session, llm, snapshotRepo)
+
+        orchestrator.processUserInstruction("将 1/0/1 端口改成 access，vlan 20", testConfig)
+        val firstProposalPhase = orchestrator.phase.value
+        assertTrue("Expected ProposingChange, got $firstProposalPhase", firstProposalPhase is AiWorkflowPhase.ProposingChange)
+        val p1 = (firstProposalPhase as AiWorkflowPhase.ProposingChange).proposal
+
+        // Confirm naive proposal -> MockSwitch throws Huawei conflict error -> Orchestrator aborts and asks LLM to self-correct!
+        orchestrator.confirmAndExecuteProposal(p1, p1.commands, testConfig)
+        val fixedPhase = orchestrator.phase.value
+        assertTrue("Expected corrected ProposingChange, got $fixedPhase", fixedPhase is AiWorkflowPhase.ProposingChange)
+        val p2 = (fixedPhase as AiWorkflowPhase.ProposingChange).proposal
+        assertTrue(p2.isCorrection)
+
+        // Confirm corrected proposal -> Succeeds & auto-verifies!
+        orchestrator.confirmAndExecuteProposal(p2, p2.commands, testConfig)
+        val donePhase = orchestrator.phase.value
+        assertTrue("Expected ExecutionCompleted, got $donePhase", donePhase is AiWorkflowPhase.ExecutionCompleted)
+        val result = (donePhase as AiWorkflowPhase.ExecutionCompleted).result
+        assertTrue(result.verificationOutput.contains("port link-type access"))
+        assertTrue(result.verificationOutput.contains("port default vlan 20"))
+        assertTrue(snapshotRepo.latestSnapshot() != null)
+
+        session.disconnect()
+    }
+
+    @Test
+    fun acceptanceCase1_zteV3ReconAndExecution() = runBlocking {
+        val snapFile = File.createTempFile("snaps_zte3", ".json").apply { deleteOnExit() }
+        val session = ConsoleSessionManager()
+        session.connect(MockSwitchTransport(MockSwitchProfile.ZTE_V3), baudRate = 9600, autoProbeBaud = false)
+        assertEquals(SwitchVendor.ZTE_V3, session.deviceContext.value.vendor)
+
+        val llm = ScriptedLlmClient(
+            ArrayDeque(
+                listOf(
+                    toolResponse(
+                        "z1",
+                        "run_readonly_command",
+                        JSONObject().put("command", "show interface brief").put("purpose", "确认中兴 V3 接口名")
+                    ),
+                    toolResponse(
+                        "z2",
+                        "propose_config_change",
+                        JSONObject()
+                            .put("target_interface", "gei-0/1/1/1")
+                            .put("current_port_config", "switchport mode trunk")
+                            .put("lldp_warning", "")
+                            .put(
+                                "commands",
+                                JSONArray(
+                                    listOf(
+                                        "configure terminal",
+                                        "vlan 20",
+                                        "exit",
+                                        "switchvlan-configuration",
+                                        "interface gei-0/1/1/1",
+                                        "switchport mode access",
+                                        "switchport access vlan 20",
+                                        "end"
+                                    )
+                                )
+                            )
+                            .put("rollback_commands", JSONArray(listOf("configure terminal", "switchvlan-configuration", "interface gei-0/1/1/1", "switchport mode trunk", "end")))
+                            .put("rationale", "适配中兴 ZXR10 V3 switchvlan-configuration 语法")
+                    )
+                )
+            )
+        )
+
+        val orchestrator = AiOrchestrator(session, llm, SnapshotRepository(snapFile))
+        orchestrator.processUserInstruction("把 1 口改成 access vlan 20", testConfig)
+        val prop = (orchestrator.phase.value as AiWorkflowPhase.ProposingChange).proposal
+        orchestrator.confirmAndExecuteProposal(prop, prop.commands, testConfig)
+
+        val done = orchestrator.phase.value as AiWorkflowPhase.ExecutionCompleted
+        assertTrue(done.result.verificationOutput.contains("switchport mode access"))
+        assertTrue(done.result.verificationOutput.contains("switchport access vlan 20"))
+        session.disconnect()
+    }
+
+    @Test
+    fun acceptanceCase3And4_safetyBlockLldpAlertAndReadonlyQuery() = runBlocking {
+        val snapFile = File.createTempFile("snaps_case34", ".json").apply { deleteOnExit() }
+        val session = ConsoleSessionManager()
+        session.connect(MockSwitchTransport(MockSwitchProfile.HUAWEI_VRP), baudRate = 9600, autoProbeBaud = false)
+
+        val llm = ScriptedLlmClient(
+            ArrayDeque(
+                listOf(
+                    // Case 3b: Uplink port 0/0/24 LLDP recon -> CRITICAL alert
+                    toolResponse(
+                        "u1",
+                        "run_readonly_command",
+                        JSONObject().put("command", "display lldp neighbor brief").put("purpose", "查上联邻居")
+                    ),
+                    toolResponse(
+                        "u2",
+                        "propose_config_change",
+                        JSONObject()
+                            .put("target_interface", "GigabitEthernet0/0/24")
+                            .put("current_port_config", "UPLINK-TO-CORE")
+                            .put("lldp_warning", "CORE-S7706-01")
+                            .put("commands", JSONArray(listOf("system-view", "interface GigabitEthernet0/0/24", "return")))
+                            .put("rollback_commands", JSONArray())
+                            .put("rationale", "测试上联告警")
+                    ),
+                    // Case 4: Read-only query -> direct ReadonlyResult
+                    toolResponse(
+                        "r1",
+                        "run_readonly_command",
+                        JSONObject().put("command", "display interface GigabitEthernet0/0/1").put("purpose", "查端口状态")
+                    ),
+                    toolResponse(
+                        "r2",
+                        "answer_readonly_query",
+                        JSONObject()
+                            .put("summary", "GigabitEthernet0/0/1 当前 UP，千兆全双工，Trunk 模式，学习到 MAC 5489-98ab-1201。")
+                            .put("spoken_summary", "0/0/1 口当前正常连接，千兆全双工，Trunk 模式。")
+                            .put("details", "Optical RX:-3.2dBm")
+                    )
+                )
+            )
+        )
+
+        val orchestrator = AiOrchestrator(session, llm, SnapshotRepository(snapFile))
+
+        // Case 3a: Reboot voice command hard-blocked without touching LLM
+        orchestrator.processUserInstruction("重启交换机", testConfig)
+        assertTrue(orchestrator.phase.value is AiWorkflowPhase.Blocked)
+
+        // Case 3b: Uplink port triggers CRITICAL LLDP alert
+        orchestrator.processUserInstruction("把 24 口改成 access vlan 20", testConfig)
+        val uplinkPhase = orchestrator.phase.value as AiWorkflowPhase.ProposingChange
+        assertEquals(LldpRiskLevel.CRITICAL, uplinkPhase.proposal.lldpAnalysis.level)
+        orchestrator.resetToIdle() // Cancelled -> zero switch changes
+
+        // Case 4: Readonly query returns summary directly and triggers TTS
+        var spoken = ""
+        orchestrator.processUserInstruction("查一下 1/0/1 的状态和接的什么设备", testConfig) { spoken = it }
+        assertTrue(orchestrator.phase.value is AiWorkflowPhase.ReadonlyResult)
+        assertTrue(spoken.contains("千兆全双工"))
+
+        session.disconnect()
+    }
+}

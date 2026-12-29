@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- FTDI: FT232RL / FT2232 / FT4232 / FT231X -->
+    <usb-device vendor-id="1027" />
+    <!-- WCH: CH340 / CH341 / CH9102 -->
+    <usb-device vendor-id="6790" />
+    <!-- Silicon Labs: CP2102 / CP2104 / CP2105 / CP2108 -->
+    <usb-device vendor-id="4292" />
+    <!-- Prolific: PL2303 / PL2303HXD / PL2303GC -->
+    <usb-device vendor-id="1659" />
+    <!-- Generic USB CDC/ACM (Communications Device Class = 2) -->
+    <usb-device class="2" />
+</resources>

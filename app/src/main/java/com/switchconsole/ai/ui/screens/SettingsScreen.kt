@@ -1,0 +1,241 @@
+package com.switchconsole.ai.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.switchconsole.ai.model.LlmConfig
+import com.switchconsole.ai.model.SerialConfig
+import com.switchconsole.ai.ui.theme.NocColors
+
+@Composable
+fun SettingsScreen(
+    config: LlmConfig,
+    testStatus: String?,
+    onSave: (LlmConfig) -> Unit,
+    onTestConnection: (LlmConfig) -> Unit
+) {
+    var baseUrl by remember(config) { mutableStateOf(config.baseUrl) }
+    var apiKey by remember(config) { mutableStateOf(config.apiKey) }
+    var model by remember(config) { mutableStateOf(config.model) }
+    var ttsEnabled by remember(config) { mutableStateOf(config.ttsEnabled) }
+    var autoProbeBaud by remember(config) { mutableStateOf(config.autoProbeBaudRate) }
+    var defaultBaud by remember(config) { mutableIntStateOf(config.defaultBaudRate) }
+    var extraHint by remember(config) { mutableStateOf(config.extraSystemHint) }
+    var showKey by remember { mutableStateOf(false) }
+
+    fun currentDraft() = LlmConfig(
+        baseUrl = baseUrl,
+        apiKey = apiKey,
+        model = model,
+        temperature = config.temperature,
+        ttsEnabled = ttsEnabled,
+        autoProbeBaudRate = autoProbeBaud,
+        defaultBaudRate = defaultBaud,
+        extraSystemHint = extraHint
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NocColors.Background)
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = "AI 模型与串口设置",
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            color = NocColors.TextPrimary
+        )
+
+        // OpenAI-Compatible LLM Card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = NocColors.Surface),
+            border = BorderStroke(1.dp, NocColors.Border),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "OpenAI 兼容大模型接口（走手机 4G/5G 流量）",
+                    color = NocColors.Cyan,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+
+                Text("一键填入主流模型预设：", fontSize = 11.sp, color = NocColors.TextMuted)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    LlmConfig.PRESETS.forEach { preset ->
+                        AssistChip(
+                            onClick = {
+                                baseUrl = preset.baseUrl
+                                model = preset.defaultModel
+                            },
+                            label = { Text(preset.name, fontSize = 11.sp) }
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = baseUrl,
+                    onValueChange = { baseUrl = it },
+                    label = { Text("Base URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    label = { Text("API Key") },
+                    singleLine = true,
+                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        androidx.compose.material3.TextButton(onClick = { showKey = !showKey }) {
+                            Text(if (showKey) "隐藏" else "显示", fontSize = 11.sp)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = model,
+                    onValueChange = { model = it },
+                    label = { Text("模型名称 (Model)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = extraHint,
+                    onValueChange = { extraHint = it },
+                    label = { Text("附加运维规范提示词（可选）") },
+                    placeholder = { Text("例如：所有接入端口默认开启 bpdu-protection", fontSize = 12.sp) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (!testStatus.isNullOrBlank()) {
+                    Text(
+                        text = testStatus,
+                        fontSize = 12.sp,
+                        color = if (testStatus.startsWith("✅")) NocColors.Emerald else NocColors.Amber
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { onTestConnection(currentDraft()) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("测试连通性")
+                    }
+                    Button(
+                        onClick = { onSave(currentDraft()) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("保存设置")
+                    }
+                }
+            }
+        }
+
+        // Serial & Voice Card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = NocColors.Surface),
+            border = BorderStroke(1.dp, NocColors.Border),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "串口与系统语音设置",
+                    color = NocColors.Emerald,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+
+                Text("默认波特率 (8N1)：", fontSize = 12.sp, color = NocColors.TextSecondary)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SerialConfig.COMMON_BAUD_RATES.forEach { baud ->
+                        FilterChip(
+                            selected = defaultBaud == baud,
+                            onClick = { defaultBaud = baud },
+                            label = { Text("$baud", fontSize = 11.sp) }
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("自动探测波特率 (9600 / 115200)", color = NocColors.TextPrimary, fontSize = 13.sp)
+                        Text("若默认波特率乱码或无响应，自动试探另一常用速率", color = NocColors.TextMuted, fontSize = 11.sp)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(checked = autoProbeBaud, onCheckedChange = { autoProbeBaud = it })
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("启用系统 TTS 语音播报", color = NocColors.TextPrimary, fontSize = 13.sp)
+                        Text("播报只读查询摘要、高危告警与配置执行核验结果", color = NocColors.TextMuted, fontSize = 11.sp)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(checked = ttsEnabled, onCheckedChange = { ttsEnabled = it })
+                }
+
+                Button(
+                    onClick = { onSave(currentDraft()) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("应用串口与语音设置")
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+    }
+}
