@@ -24,6 +24,7 @@ data class DeviceCompatReport(
     val androidVersion: String,
     val sdkInt: Int,
     val oem: PhoneOem,
+    val romVersion: String = "",
     val supportsUsbHost: Boolean,
     val speechServicesCount: Int,
     val inlineSpeechAvailable: Boolean,
@@ -32,7 +33,7 @@ data class DeviceCompatReport(
 
 /**
  * 多品牌 Android 手机兼容性探测与 OEM 适配工具。
- * 重点覆盖：小米 15 (Android 15 / HyperOS 2)、OPPO/vivo/realme、华为/荣耀、三星及通用 Android 8–16 机型。
+ * 重点覆盖：小米 15 (HyperOS 4 / Android 15–16)、OPPO/vivo/realme、华为/荣耀、三星及通用 Android 8–16 机型。
  */
 object DeviceCompatHelper {
 
@@ -52,9 +53,9 @@ object DeviceCompatHelper {
         val tips = mutableListOf<String>()
         when (oem) {
             PhoneOem.XIAOMI -> {
-                tips.add("小米 15 / HyperOS 机型 Type-C 口默认支持 OTG，直接插 FTDI FT232R Console 线并在系统弹窗点「允许」即可自动连接。")
-                tips.add("为避免机房切换微信/查资料时串口断开，建议点击下方「应用详情」→ 省电策略设为「无限制」。")
-                tips.add("若国行 HyperOS 提示无系统语音识别服务，App 会自动尝试调起系统语音弹窗，也可直接使用底部「AI文字」+ 搜狗/百度/小爱语音输入法。")
+                tips.add("小米 15 / HyperOS 4 机型 Type-C 口默认支持 OTG，直接插 FTDI FT232R Console 线并在系统弹窗点「允许」即可自动连接。")
+                tips.add("为避免机房切换微信/查资料时串口断开，建议点击下方「应用省电/权限」→ 省电策略设为「无限制」。")
+                tips.add("若国行 HyperOS 提示无系统语音识别服务，App 会自动尝试调起系统语音弹窗，也可直接使用底部「AI文字」+ 语音输入法。")
             }
             PhoneOem.OPPO_REALME_ONEPLUS -> {
                 tips.add("OPPO / realme / 一加手机需先在「系统设置 → 其他设置 → OTG 连接」手动打开 OTG 开关（10 分钟无连接会自动关闭）。")
@@ -76,9 +77,35 @@ object DeviceCompatHelper {
             }
         }
         if (sdkInt >= 35) {
-            tips.add("已启用 Android 15 (API $sdkInt) 全面屏 Edge-to-Edge 安全区与 USB 授权广播专项兼容。")
+            tips.add("已启用 Android ${if (sdkInt >= 36) "16" else "15"} (API $sdkInt) 全面屏 Edge-to-Edge 安全区、自适应窗口与 USB 授权广播专项兼容。")
         }
         return tips
+    }
+
+    private fun readSystemProperty(key: String): String {
+        return runCatching {
+            val clazz = Class.forName("android.os.SystemProperties")
+            val get = clazz.getMethod("get", String::class.java, String::class.java)
+            (get.invoke(null, key, "") as? String).orEmpty().trim()
+        }.getOrDefault("")
+    }
+
+    private fun detectRomVersion(oem: PhoneOem): String {
+        return when (oem) {
+            PhoneOem.XIAOMI -> {
+                val hyperOs = readSystemProperty("ro.mi.os.version.name")
+                val miui = readSystemProperty("ro.miui.ui.version.name")
+                when {
+                    hyperOs.isNotBlank() -> "HyperOS ${hyperOs.removePrefix("OS")}"
+                    miui.isNotBlank() -> miui
+                    else -> "HyperOS"
+                }
+            }
+            PhoneOem.HUAWEI_HONOR -> readSystemProperty("hw_sc.build.platform.version").ifBlank { "HarmonyOS / MagicOS" }
+            PhoneOem.OPPO_REALME_ONEPLUS -> readSystemProperty("ro.build.version.oplusrom").ifBlank { "ColorOS" }
+            PhoneOem.VIVO_IQOO -> readSystemProperty("ro.vivo.os.version").ifBlank { "OriginOS" }
+            else -> ""
+        }
     }
 
     fun inspect(context: Context): DeviceCompatReport {
@@ -86,6 +113,7 @@ object DeviceCompatHelper {
         val brand = Build.BRAND ?: ""
         val model = Build.MODEL ?: "Android"
         val oem = classifyOem(manufacturer, brand)
+        val romVersion = detectRomVersion(oem)
         val supportsUsbHost = context.packageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST)
 
         val recognitionServices = runCatching {
@@ -105,6 +133,7 @@ object DeviceCompatHelper {
             androidVersion = Build.VERSION.RELEASE ?: "${Build.VERSION.SDK_INT}",
             sdkInt = Build.VERSION.SDK_INT,
             oem = oem,
+            romVersion = romVersion,
             supportsUsbHost = supportsUsbHost,
             speechServicesCount = recognitionServices.size,
             inlineSpeechAvailable = inlineAvailable,

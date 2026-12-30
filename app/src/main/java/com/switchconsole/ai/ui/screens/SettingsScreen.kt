@@ -255,8 +255,9 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp
                     )
+                    val romLabel = if (compatReport.romVersion.isNotBlank()) " · ${compatReport.romVersion}" else ""
                     Text(
-                        text = "当前设备：${compatReport.manufacturer} ${compatReport.model} · Android ${compatReport.androidVersion} (API ${compatReport.sdkInt})",
+                        text = "当前设备：${compatReport.manufacturer} ${compatReport.model}$romLabel · Android ${compatReport.androidVersion} (API ${compatReport.sdkInt})",
                         color = NocColors.TextPrimary,
                         fontSize = 12.sp
                     )
