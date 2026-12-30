@@ -22,7 +22,7 @@
 - 自动执行 `display version` / `show version` 提取厂商、型号与版本（自动区分中兴老 V2 `set vlan` 与新 V3 `switchvlan-configuration` / `gei-0/1/1/1`）。
 
 ### 3. ReAct“先侦察后生成”与报错自纠
-- **OpenAI 兼容协议**：设置页自由配置 `Base URL`、`API Key` 与模型名称（内置 DeepSeek、通义千问、豆包、Gemini、OpenAI 快捷预设及一键连通性测试）。
+- **DeepSeek 模型接入**：默认对接 DeepSeek API（`https://api.deepseek.com/v1`），设置页内置 `deepseek-chat`（推荐）与 `deepseek-reasoner` 一键切换，支持填写 API Key 与一键连通性测试。
 - **系统语音（ASR + TTS）**：按住说话使用 Android 系统 `SpeechRecognizer`（中文），关键查询与执行结果由系统 `TextToSpeech` 播报；嘈杂机房也支持“AI文字”快捷输入。
 - **先侦察后生成**：AI 在修改配置前自动调用受只读白名单保护的 `run_readonly_command`，核实真实接口全称、当前配置、目标 VLAN 是否存在、LLDP/CDP 邻居以及 `?` 帮助语法。
 - **报错即刻中止 + AI 自纠**：逐行下发时实时检测 `Error`、`% Invalid`、`Please renew` 等报错关键字，一旦报错立即中止后续命令，将错误上下文回传给 AI 生成修正方案并重新请求人工确认。

@@ -99,12 +99,10 @@ data class LlmConfig(
         get() = baseUrl.isNotBlank() && apiKey.isNotBlank() && model.isNotBlank()
 
     companion object {
+        const val DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1"
         val PRESETS = listOf(
-            LlmPreset("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
-            LlmPreset("通义千问 (Qwen)", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
-            LlmPreset("豆包 (火山引擎)", "https://ark.cn-beijing.volces.com/api/v3", "doubao-pro-32k"),
-            LlmPreset("Gemini (OpenAI 兼容)", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
-            LlmPreset("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini")
+            LlmPreset("deepseek-chat (推荐)", DEEPSEEK_BASE_URL, "deepseek-chat"),
+            LlmPreset("deepseek-reasoner (深度推理)", DEEPSEEK_BASE_URL, "deepseek-reasoner")
         )
     }
 }

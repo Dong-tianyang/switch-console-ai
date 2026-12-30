@@ -62,12 +62,16 @@ class OpenAiClient : LlmClient {
         tools: JSONArray
     ): Result<LlmAssistantResponse> = withContext(Dispatchers.IO) {
         if (!config.isConfigured) {
-            return@withContext Result.failure(IllegalStateException("请先在「设置」页面配置大模型 Base URL、API Key 和模型名称。"))
+            return@withContext Result.failure(IllegalStateException("请先在「设置」页面填写 DeepSeek API Key。"))
         }
 
+        val modelName = config.model.trim()
         val bodyJson = JSONObject().apply {
-            put("model", config.model.trim())
-            put("temperature", config.temperature)
+            put("model", modelName)
+            // deepseek-reasoner does not require temperature
+            if (!modelName.contains("reasoner", ignoreCase = true)) {
+                put("temperature", config.temperature)
+            }
             put("messages", messages)
             if (tools.length() > 0) {
                 put("tools", tools)

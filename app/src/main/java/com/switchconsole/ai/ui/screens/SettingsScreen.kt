@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -82,7 +81,7 @@ fun SettingsScreen(
             color = NocColors.TextPrimary
         )
 
-        // OpenAI-Compatible LLM Card
+        // DeepSeek API Card
         Card(
             colors = CardDefaults.cardColors(containerColor = NocColors.Surface),
             border = BorderStroke(1.dp, NocColors.Border),
@@ -90,19 +89,20 @@ fun SettingsScreen(
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "OpenAI 兼容大模型接口（走手机 4G/5G 流量）",
+                    text = "DeepSeek 模型配置（走手机 4G/5G 流量）",
                     color = NocColors.Cyan,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp
                 )
 
-                Text("一键填入主流模型预设：", fontSize = 11.sp, color = NocColors.TextMuted)
+                Text("选择 DeepSeek 模型：", fontSize = 11.sp, color = NocColors.TextMuted)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     LlmConfig.PRESETS.forEach { preset ->
-                        AssistChip(
+                        FilterChip(
+                            selected = model == preset.defaultModel,
                             onClick = {
                                 baseUrl = preset.baseUrl
                                 model = preset.defaultModel
@@ -115,7 +115,7 @@ fun SettingsScreen(
                 OutlinedTextField(
                     value = baseUrl,
                     onValueChange = { baseUrl = it },
-                    label = { Text("Base URL") },
+                    label = { Text("DeepSeek Base URL") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
