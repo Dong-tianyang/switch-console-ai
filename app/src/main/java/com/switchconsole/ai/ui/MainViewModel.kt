@@ -182,7 +182,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- Voice & AI Controls ----
 
-    fun startVoiceListening() {
+    fun startVoiceListening(onNeedFallbackIntent: (Intent) -> Unit = {}) {
         if (connectionState.value !is ConnectionState.Connected) {
             showToast("请先连接交换机 Console 口（或选择模拟交换机）")
             return
@@ -200,12 +200,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             onFinalResult = { text ->
                 submitNaturalLanguageInstruction(text)
             },
+            onFallbackIntent = {
+                aiOrchestrator.resetToIdle()
+                onNeedFallbackIntent(voiceController.buildFallbackSpeechIntent())
+            },
             onError = { err ->
                 aiOrchestrator.resetToIdle()
                 showToast(err)
             }
         )
     }
+
+    fun inspectDeviceCompat() = com.switchconsole.ai.util.DeviceCompatHelper.inspect(appContext)
 
     fun stopVoiceListening() {
         voiceController.stopListening()

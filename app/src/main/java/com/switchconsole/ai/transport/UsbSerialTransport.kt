@@ -228,23 +228,33 @@ class UsbSerialTransport(
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 if (intent?.action == ACTION_USB_PERMISSION) {
-                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                    deferred.complete(granted)
+                    val target = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                    }
+                    if (target == null || target.deviceId == device.deviceId) {
+                        val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                        if (!deferred.isCompleted) deferred.complete(granted)
+                    }
                 }
             }
         }
         val filter = IntentFilter(ACTION_USB_PERMISSION)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("DEPRECATION")
-            context.registerReceiver(receiver, filter)
-        }
+        // Android 14/15 (Xiaomi 15 HyperOS / AOSP API 34+): systemui delivers USB permission grant broadcast,
+        // so RECEIVER_EXPORTED is required for reliable callback delivery across all ROMs.
+        androidx.core.content.ContextCompat.registerReceiver(
+            context,
+            receiver,
+            filter,
+            androidx.core.content.ContextCompat.RECEIVER_EXPORTED
+        )
         try {
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
             val intent = Intent(ACTION_USB_PERMISSION).setPackage(context.packageName)
-            val pendingIntent = PendingIntent.getBroadcast(context, 0, intent, flags)
+            val pendingIntent = PendingIntent.getBroadcast(context, device.deviceId, intent, flags)
             usbManager.requestPermission(device, pendingIntent)
             return withTimeoutOrNull(25_000L) { deferred.await() } ?: false
         } finally {

@@ -30,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -38,14 +39,18 @@ import androidx.compose.ui.unit.sp
 import com.switchconsole.ai.model.LlmConfig
 import com.switchconsole.ai.model.SerialConfig
 import com.switchconsole.ai.ui.theme.NocColors
+import com.switchconsole.ai.util.DeviceCompatHelper
+import com.switchconsole.ai.util.DeviceCompatReport
 
 @Composable
 fun SettingsScreen(
     config: LlmConfig,
     testStatus: String?,
+    compatReport: DeviceCompatReport? = null,
     onSave: (LlmConfig) -> Unit,
     onTestConnection: (LlmConfig) -> Unit
 ) {
+    val context = LocalContext.current
     var baseUrl by remember(config) { mutableStateOf(config.baseUrl) }
     var apiKey by remember(config) { mutableStateOf(config.apiKey) }
     var model by remember(config) { mutableStateOf(config.model) }
@@ -232,6 +237,56 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("应用串口与语音设置")
+                }
+            }
+        }
+
+        // Phone OEM & Android 15 Compatibility Diagnostic Card
+        if (compatReport != null) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = NocColors.Surface),
+                border = BorderStroke(1.dp, NocColors.Border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "本机适配自检（${compatReport.oem.displayName}）",
+                        color = NocColors.Amber,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                    Text(
+                        text = "当前设备：${compatReport.manufacturer} ${compatReport.model} · Android ${compatReport.androidVersion} (API ${compatReport.sdkInt})",
+                        color = NocColors.TextPrimary,
+                        fontSize = 12.sp
+                    )
+                    Text(
+                        text = "USB OTG Host：${if (compatReport.supportsUsbHost) "✅ 支持" else "⚠️ 系统未声明（请检查 OTG 开关）"}  |  系统语音引擎：${if (compatReport.inlineSpeechAvailable || compatReport.speechServicesCount > 0) "✅ 可用" else "⚠️ 走弹窗/输入法语音兜底"}",
+                        color = NocColors.TextSecondary,
+                        fontSize = 11.sp
+                    )
+                    compatReport.oemTips.forEach { tip ->
+                        Text(
+                            text = "• $tip",
+                            color = NocColors.TextSecondary,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { DeviceCompatHelper.openAppDetailsSettings(context) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("应用省电/权限", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { DeviceCompatHelper.openSystemSettings(context) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("系统设置 (OTG)", fontSize = 12.sp)
+                        }
+                    }
                 }
             }
         }

@@ -1,25 +1,33 @@
 package com.switchconsole.ai
 
 import android.Manifest
+import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
+import android.speech.RecognizerIntent
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Restore
@@ -66,9 +74,7 @@ class MainActivity : ComponentActivity() {
     private val usbEventReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
-                UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
-                    handleUsbAttachedIntent(intent)
-                }
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> handleUsbAttachedIntent(intent)
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                     viewModel.refreshDevices()
                     viewModel.disconnect()
@@ -81,18 +87,24 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // Android 15 (Xiaomi 15 / HyperOS 2) & modern Android Edge-to-Edge full-screen dark bars
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
+
         val filter = IntentFilter().apply {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(usbEventReceiver, filter, RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("DEPRECATION")
-            registerReceiver(usbEventReceiver, filter)
-        }
+        // RECEIVER_EXPORTED guarantees reliable system USB attach/detach delivery on Android 14/15 (HyperOS/ColorOS/OneUI)
+        ContextCompat.registerReceiver(
+            this,
+            usbEventReceiver,
+            filter,
+            ContextCompat.RECEIVER_EXPORTED
+        )
 
-        // Plug-and-play: if launched directly by plugging in FTDI FT232R / USB Console cable, auto-connect!
         if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
             handleUsbAttachedIntent(intent)
         }
@@ -158,6 +170,7 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
     val btDevices by viewModel.btDevices.collectAsState()
     val toastMsg by viewModel.toastMessage.collectAsState()
     val llmTestStatus by viewModel.llmTestStatus.collectAsState()
+    val compatReport = remember { viewModel.inspectDeviceCompat() }
 
     var currentTab by remember { mutableIntStateOf(0) }
     var showConnectionDialog by remember { mutableStateOf(false) }
@@ -183,6 +196,19 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
         if (granted) viewModel.refreshDevices()
     }
 
+    // Fallback system voice dialog for Chinese ROMs (Xiaomi HyperOS / Huawei HarmonyOS) without inline SpeechRecognizer
+    val fallbackVoiceLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            val text = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()?.trim().orEmpty()
+            if (text.isNotBlank()) {
+                viewModel.submitNaturalLanguageInstruction(text)
+            }
+        }
+    }
+
     LaunchedEffect(toastMsg) {
         if (!toastMsg.isNullOrBlank()) {
             Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
@@ -192,6 +218,7 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
 
     Scaffold(
         containerColor = NocColors.Background,
+        contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
             NavigationBar(containerColor = NocColors.Surface) {
                 NavigationBarItem(
@@ -225,6 +252,7 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .imePadding()
         ) {
             when (currentTab) {
                 0 -> ConsoleScreen(
@@ -256,7 +284,15 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
                     onSendTab = { viewModel.sendTab() },
                     onClearTerminal = { viewModel.clearTerminal() },
                     onTriggerLatestRollback = { viewModel.triggerLatestRollback() },
-                    onStartVoice = { viewModel.startVoiceListening() },
+                    onStartVoice = {
+                        viewModel.startVoiceListening { fallbackIntent ->
+                            runCatching {
+                                fallbackVoiceLauncher.launch(fallbackIntent)
+                            }.onFailure {
+                                viewModel.showToast("当前系统未安装内置语音引擎，请点击右下角「AI文字」并配合输入法语音输入。")
+                            }
+                        }
+                    },
                     onStopVoice = { viewModel.stopVoiceListening() },
                     onSubmitAiText = { viewModel.submitNaturalLanguageInstruction(it) }
                 )
@@ -286,6 +322,7 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
                 3 -> SettingsScreen(
                     config = llmConfig,
                     testStatus = llmTestStatus,
+                    compatReport = compatReport,
                     onSave = { viewModel.saveLlmConfig(it) },
                     onTestConnection = { viewModel.testLlmConnection(it) }
                 )
