@@ -269,7 +269,7 @@ fun ConsoleScreen(
                         fontSize = 15.sp
                     )
                     Text(
-                        text = "1. 点击顶部接入 USB Console 线（免 Root 支持 FTDI / CH340 / CP2102 / PL2303）\n2. 无硬件时可直接选择「模拟交换机」体验华为/华三/中兴V2&V3/思科/锐捷\n3. 按住底部按钮语音下发指令，或随时在下方手动输入 CLI 接管",
+                        text = "1. 点击顶部接入 USB Console 线（优先适配 FTDI FT232R，兼容 CH340 / CP2102 / PL2303）\n2. 无硬件时可直接选择「模拟交换机」体验中兴 V3 / 华为 / 华三 H3C\n3. 按住底部按钮语音下发指令，或随时在下方手动输入 CLI 接管",
                         color = NocColors.TextMuted,
                         fontSize = 12.sp,
                         lineHeight = 18.sp

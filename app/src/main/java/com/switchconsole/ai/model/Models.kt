@@ -260,6 +260,11 @@ enum class MockSwitchProfile(
     val vendor: SwitchVendor,
     val description: String
 ) {
+    ZTE_V3(
+        "中兴 ZXR10 5950 / 9904 (V3)",
+        SwitchVendor.ZTE_V3,
+        "新 V3 switchvlan-configuration / gei-0/1/1/1 语法，含核心上联 LLDP"
+    ),
     HUAWEI_VRP(
         "华为 S5735 (VRP)",
         SwitchVendor.HUAWEI,
@@ -268,26 +273,6 @@ enum class MockSwitchProfile(
     H3C_COMWARE(
         "华三 S5130S (Comware V7)",
         SwitchVendor.H3C,
-        "GE1/0/1 为 Trunk，GE1/0/2 接 AP 邻居"
-    ),
-    ZTE_V3(
-        "中兴 ZXR10 5950 (V3)",
-        SwitchVendor.ZTE_V3,
-        "新 V3 switchvlan-configuration / gei-0/1/1/1 语法"
-    ),
-    ZTE_V2(
-        "中兴 ZXR10 2928E (V2)",
-        SwitchVendor.ZTE_V2,
-        "老 V2 set vlan / set port 传统语法"
-    ),
-    CISCO_IOS(
-        "思科 Catalyst C9200L (IOS-XE)",
-        SwitchVendor.CISCO,
-        "GigabitEthernet1/0/1 + CDP/LLDP 邻居仿真"
-    ),
-    RUIJIE_RGOS(
-        "锐捷 RG-S2910 (RGOS)",
-        SwitchVendor.RUIJIE,
-        "GigabitEthernet 0/1 类思科语法仿真"
+        "GE1/0/1 为 Trunk，GE1/0/2 接 AP 邻居，GE1/0/24 为汇聚上联"
     )
 }

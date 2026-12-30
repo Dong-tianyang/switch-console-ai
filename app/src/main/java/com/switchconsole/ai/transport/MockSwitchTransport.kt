@@ -12,16 +12,13 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * 内置多品牌真实语法仿真交换机，支持无硬件离线开发与验收测试：
- * - 华为 VRP (含 Trunk 转 Access 冲突报错、--More-- 分页、LLDP 核心上联邻居)
- * - 华三 Comware V7
- * - 中兴 ZXR10 V3 (switchvlan-configuration / gei-0/1/1/1)
- * - 中兴 ZXR10 V2 (老式 set vlan / set port)
- * - 思科 Catalyst IOS-XE
- * - 锐捷 RGOS
+ * 内置三品牌真实语法仿真交换机，用于无硬件离线调试与验收测试：
+ * - 中兴 ZXR10 5950 / 9904 (V3: switchvlan-configuration / gei-0/1/1/1)
+ * - 华为 S5735 (VRP: 含 Trunk 转 Access 冲突报错、--More-- 分页、LLDP 核心上联邻居)
+ * - 华三 S5130S (Comware V7: 含 Trunk 清理、AP 与汇聚上联 LLDP)
  */
 class MockSwitchTransport(
-    val profile: MockSwitchProfile = MockSwitchProfile.HUAWEI_VRP
+    val profile: MockSwitchProfile = MockSwitchProfile.ZTE_V3
 ) : ConsoleTransport {
 
     data class MockPort(
@@ -65,12 +62,43 @@ class MockSwitchTransport(
     private fun initProfileState() {
         ports.clear()
         vlans.clear()
-        vlans.addAll(listOf(1, 10, 30)) // Intentionally omit VLAN 20 to test auto-creation!
+        vlans.addAll(listOf(1, 10, 30)) // Intentionally omit VLAN 20 to verify auto-creation
         pagingDisabled = false
         configMode = "EXEC"
         activeInterface = null
 
         when (profile) {
+            MockSwitchProfile.ZTE_V3 -> {
+                ports["gei-0/1/1/1"] = MockPort(
+                    name = "gei-0/1/1/1",
+                    shortId = "0/1/1/1",
+                    linkType = "trunk",
+                    pvid = 1,
+                    trunkVlans = mutableSetOf(10, 30),
+                    description = "Terminal-01",
+                    macList = listOf("a4b1-c100-0101 (VLAN 10)")
+                )
+                ports["gei-0/1/1/2"] = MockPort(
+                    name = "gei-0/1/1/2",
+                    shortId = "0/1/1/2",
+                    linkType = "access",
+                    pvid = 10,
+                    description = "IP-Camera-02",
+                    macList = listOf("a4b1-c100-0202 (VLAN 10)")
+                )
+                ports["xgei-0/1/1/25"] = MockPort(
+                    name = "xgei-0/1/1/25",
+                    shortId = "0/1/1/25",
+                    linkType = "trunk",
+                    pvid = 1,
+                    trunkVlans = mutableSetOf(10, 30),
+                    speed = "10000M",
+                    description = "UPLINK-ZTE-9904-CORE",
+                    lldpNeighbor = "ZXR10-9904-CORE",
+                    lldpRemotePort = "xgei-0/2/0/1"
+                )
+            }
+
             MockSwitchProfile.HUAWEI_VRP -> {
                 ports["GigabitEthernet0/0/1"] = MockPort(
                     name = "GigabitEthernet0/0/1",
@@ -132,120 +160,18 @@ class MockSwitchTransport(
                     lldpRemotePort = "Ten-GigabitEthernet1/0/49"
                 )
             }
-
-            MockSwitchProfile.ZTE_V3 -> {
-                ports["gei-0/1/1/1"] = MockPort(
-                    name = "gei-0/1/1/1",
-                    shortId = "0/1/1/1",
-                    linkType = "trunk",
-                    pvid = 1,
-                    trunkVlans = mutableSetOf(10, 30),
-                    description = "Terminal-01",
-                    macList = listOf("a4b1-c100-0101 (VLAN 10)")
-                )
-                ports["gei-0/1/1/2"] = MockPort(
-                    name = "gei-0/1/1/2",
-                    shortId = "0/1/1/2",
-                    linkType = "access",
-                    pvid = 10,
-                    description = "IP-Camera-02",
-                    macList = listOf("a4b1-c100-0202 (VLAN 10)")
-                )
-                ports["xgei-0/1/1/25"] = MockPort(
-                    name = "xgei-0/1/1/25",
-                    shortId = "0/1/1/25",
-                    linkType = "trunk",
-                    pvid = 1,
-                    trunkVlans = mutableSetOf(10, 30),
-                    speed = "10000M",
-                    description = "UPLINK-ZTE-CORE",
-                    lldpNeighbor = "ZXR10-8905E-CORE",
-                    lldpRemotePort = "xgei-0/2/0/1"
-                )
-            }
-
-            MockSwitchProfile.ZTE_V2 -> {
-                ports["port 1"] = MockPort(
-                    name = "port 1",
-                    shortId = "1",
-                    linkType = "access",
-                    pvid = 10,
-                    description = "PC-01",
-                    macList = listOf("00e0-4c00-1101 (VLAN 10)")
-                )
-                ports["port 2"] = MockPort(
-                    name = "port 2",
-                    shortId = "2",
-                    linkType = "access",
-                    pvid = 30,
-                    description = "PC-02"
-                )
-                ports["port 24"] = MockPort(
-                    name = "port 24",
-                    shortId = "24",
-                    linkType = "trunk",
-                    pvid = 1,
-                    trunkVlans = mutableSetOf(1, 10, 30),
-                    description = "UPLINK-SWITCH",
-                    lldpNeighbor = "ZXR10-5928-AGG",
-                    lldpRemotePort = "gei_1/24"
-                )
-            }
-
-            MockSwitchProfile.CISCO_IOS -> {
-                ports["GigabitEthernet1/0/1"] = MockPort(
-                    name = "GigabitEthernet1/0/1",
-                    shortId = "1/0/1",
-                    linkType = "trunk",
-                    pvid = 1,
-                    trunkVlans = mutableSetOf(10, 30),
-                    description = "Access-Port-1",
-                    macList = listOf("0050.56c0.0001 (VLAN 10)")
-                )
-                ports["GigabitEthernet1/0/2"] = MockPort(
-                    name = "GigabitEthernet1/0/2",
-                    shortId = "1/0/2",
-                    linkType = "access",
-                    pvid = 10,
-                    description = "VoIP-Phone"
-                )
-                ports["GigabitEthernet1/0/24"] = MockPort(
-                    name = "GigabitEthernet1/0/24",
-                    shortId = "1/0/24",
-                    linkType = "trunk",
-                    pvid = 1,
-                    trunkVlans = mutableSetOf(10, 30),
-                    description = "UPLINK-C9500",
-                    lldpNeighbor = "Core-C9500-01",
-                    lldpRemotePort = "TwentyFiveGigE1/0/1"
-                )
-            }
-
-            MockSwitchProfile.RUIJIE_RGOS -> {
-                ports["GigabitEthernet 0/1"] = MockPort(
-                    name = "GigabitEthernet 0/1",
-                    shortId = "0/1",
-                    linkType = "trunk",
-                    pvid = 1,
-                    trunkVlans = mutableSetOf(10, 30),
-                    description = "User-Port-01",
-                    macList = listOf("00d0.f8aa.0101 (VLAN 10)")
-                )
-                ports["GigabitEthernet 0/24"] = MockPort(
-                    name = "GigabitEthernet 0/24",
-                    shortId = "0/24",
-                    linkType = "trunk",
-                    pvid = 1,
-                    trunkVlans = mutableSetOf(10, 30),
-                    description = "UPLINK-RG-N18000",
-                    lldpNeighbor = "RG-N18010-CORE",
-                    lldpRemotePort = "TenGigabitEthernet 1/1/1"
-                )
-            }
         }
     }
 
     private fun currentPrompt(): String = when (profile) {
+        MockSwitchProfile.ZTE_V3 -> when (configMode) {
+            "SYS" -> "ZXR10-5950(config)#"
+            "SWITCHVLAN" -> "ZXR10-5950(config-swvlan)#"
+            "INTF" -> "ZXR10-5950(config-swvlan-if-${activeInterface ?: "gei-0/1/1/1"})#"
+            "VLAN" -> "ZXR10-5950(config-vlan)#"
+            else -> "ZXR10-5950#"
+        }
+
         MockSwitchProfile.HUAWEI_VRP -> when (configMode) {
             "SYS" -> "[HUAWEI-S5735]"
             "INTF" -> "[HUAWEI-S5735-${activeInterface ?: "GE0/0/1"}]"
@@ -258,30 +184,6 @@ class MockSwitchTransport(
             "INTF" -> "[H3C-S5130S-${activeInterface ?: "GE1/0/1"}]"
             "VLAN" -> "[H3C-S5130S-vlan]"
             else -> "<H3C-S5130S>"
-        }
-
-        MockSwitchProfile.ZTE_V3 -> when (configMode) {
-            "SYS" -> "ZXR10-5950(config)#"
-            "SWITCHVLAN" -> "ZXR10-5950(config-swvlan)#"
-            "INTF" -> "ZXR10-5950(config-swvlan-if-${activeInterface ?: "gei-0/1/1/1"})#"
-            "VLAN" -> "ZXR10-5950(config-vlan)#"
-            else -> "ZXR10-5950#"
-        }
-
-        MockSwitchProfile.ZTE_V2 -> "ZXR10-2928E(cfg)#"
-
-        MockSwitchProfile.CISCO_IOS -> when (configMode) {
-            "SYS" -> "Switch-C9200L(config)#"
-            "INTF" -> "Switch-C9200L(config-if)#"
-            "VLAN" -> "Switch-C9200L(config-vlan)#"
-            else -> "Switch-C9200L#"
-        }
-
-        MockSwitchProfile.RUIJIE_RGOS -> when (configMode) {
-            "SYS" -> "Ruijie-S2910(config)#"
-            "INTF" -> "Ruijie-S2910(config-if-GigabitEthernet 0/1)#"
-            "VLAN" -> "Ruijie-S2910(config-vlan)#"
-            else -> "Ruijie-S2910#"
         }
     }
 
@@ -319,14 +221,12 @@ class MockSwitchTransport(
         val str = String(data, Charsets.UTF_8)
         for (ch in str) {
             when {
-                // Ctrl+C
                 ch.code == 3 -> {
                     inputBuffer.clear()
                     pendingPagedOutput = emptyList()
                     waitingSaveConfirm = false
                     emitText("^C\r\n${currentPrompt()}")
                 }
-                // Space during --More-- pagination
                 ch == ' ' && pendingPagedOutput.isNotEmpty() -> {
                     emitNextPage()
                 }
@@ -336,17 +236,12 @@ class MockSwitchTransport(
                     emitText("$partial?\r\n${buildHelpOutput(partial)}\r\n${currentPrompt()}")
                 }
                 ch == '\r' || ch == '\n' -> {
-                    if (ch == '\n' && inputBuffer.isEmpty()) {
-                        // Avoid double-triggering on \r\n when \r already executed
-                        continue
-                    }
+                    if (ch == '\n' && inputBuffer.isEmpty()) continue
                     val line = inputBuffer.toString().trim()
                     inputBuffer.clear()
                     handleCommand(line)
                 }
-                else -> {
-                    inputBuffer.append(ch)
-                }
+                else -> inputBuffer.append(ch)
             }
         }
         return Result.success(Unit)
@@ -398,20 +293,17 @@ class MockSwitchTransport(
             return
         }
 
-        // Disable paging
         if (lower.startsWith("screen-length 0") || lower == "screen-length disable" || lower.startsWith("terminal length 0")) {
             pagingDisabled = true
             emitText("$cmd\r\nInfo: Screen length set to 0 (pagination disabled).\r\n${currentPrompt()}")
             return
         }
 
-        // Version
         if (lower == "display version" || lower == "dis ver" || lower == "show version" || lower == "sh ver") {
             emitWithOptionalPaging(cmd, buildVersionOutput())
             return
         }
 
-        // Save
         if (lower == "save" || lower == "save force") {
             if (lower == "save force") {
                 emitText("$cmd\r\nConfiguration saved successfully.\r\n${currentPrompt()}")
@@ -421,12 +313,11 @@ class MockSwitchTransport(
             }
             return
         }
-        if (lower == "write" || lower == "write memory" || lower == "copy running-config startup-config") {
+        if (lower == "write" || lower == "write memory") {
             emitText("$cmd\r\nBuilding configuration...\r\n[OK]\r\n${currentPrompt()}")
             return
         }
 
-        // Return / end / quit / exit
         if (lower == "return" || lower == "end") {
             configMode = "EXEC"
             activeInterface = null
@@ -445,7 +336,6 @@ class MockSwitchTransport(
             return
         }
 
-        // Enter config mode
         if (lower == "system-view" || lower == "sys" || lower == "configure terminal" || lower == "conf t" || lower == "config") {
             configMode = "SYS"
             emitText("$cmd\r\nEnter configuration view, return user view with Ctrl+Z or return/end.\r\n${currentPrompt()}")
@@ -458,21 +348,12 @@ class MockSwitchTransport(
             return
         }
 
-        // Display / Show queries
         if (lower.startsWith("display ") || lower.startsWith("dis ") || lower.startsWith("show ") || lower.startsWith("sh ")) {
             val out = handleShowOrDisplay(cmd, lower)
             emitWithOptionalPaging(cmd, out)
             return
         }
 
-        // ZTE V2 legacy flat commands
-        if (profile == MockSwitchProfile.ZTE_V2) {
-            val out = handleZteV2Config(cmd, lower)
-            emitText("$cmd\r\n$out\r\n${currentPrompt()}")
-            return
-        }
-
-        // VLAN creation
         val vlanMatch = Regex("^vlan\\s+(\\d+)$").find(lower)
         if (vlanMatch != null && (configMode == "SYS" || configMode == "VLAN" || configMode == "INTF")) {
             val vid = vlanMatch.groupValues[1].toInt()
@@ -482,7 +363,6 @@ class MockSwitchTransport(
             return
         }
 
-        // Interface enter
         if (lower.startsWith("interface ") || lower.startsWith("int ")) {
             val token = cmd.substringAfter(" ").trim()
             val matched = findPort(token)
@@ -496,7 +376,6 @@ class MockSwitchTransport(
             return
         }
 
-        // Interface configuration commands
         if (configMode == "INTF" && activeInterface != null) {
             val port = ports[activeInterface]!!
             val response = handleInterfaceCommand(port, cmd, lower)
@@ -505,48 +384,6 @@ class MockSwitchTransport(
         }
 
         emitText("$cmd\r\n% Unrecognized command found at '^' position: $cmd\r\n${currentPrompt()}")
-    }
-
-    private fun handleZteV2Config(cmd: String, lower: String): String {
-        val createVlan = Regex("^create vlan\\s+(\\d+)").find(lower)
-        if (createVlan != null) {
-            val vid = createVlan.groupValues[1].toInt()
-            vlans.add(vid)
-            return "VLAN $vid created."
-        }
-        val setVlanEnable = Regex("^set vlan\\s+(\\d+)\\s+enable").find(lower)
-        if (setVlanEnable != null) {
-            val vid = setVlanEnable.groupValues[1].toInt()
-            vlans.add(vid)
-            return "VLAN $vid enabled."
-        }
-        val setVlanAdd = Regex("^set vlan\\s+(\\d+)\\s+add port\\s+(\\d+)\\s*(untag|tag)?").find(lower)
-        if (setVlanAdd != null) {
-            val vid = setVlanAdd.groupValues[1].toInt()
-            val pNum = setVlanAdd.groupValues[2]
-            val mode = setVlanAdd.groupValues[3]
-            if (vid !in vlans) return "Error: VLAN $vid does not exist."
-            val port = ports["port $pNum"] ?: return "Error: Invalid port $pNum."
-            if (mode == "tag") {
-                port.linkType = "trunk"
-                port.trunkVlans.add(vid)
-            } else {
-                port.linkType = "access"
-                port.pvid = vid
-            }
-            return "Success: port $pNum added to VLAN $vid (${mode.ifBlank { "untag" }})."
-        }
-        val setPvid = Regex("^set port\\s+(\\d+)\\s+pvid\\s+(\\d+)").find(lower)
-        if (setPvid != null) {
-            val pNum = setPvid.groupValues[1]
-            val vid = setPvid.groupValues[2].toInt()
-            if (vid !in vlans) return "Error: VLAN $vid does not exist."
-            val port = ports["port $pNum"] ?: return "Error: Invalid port $pNum."
-            port.pvid = vid
-            port.linkType = "access"
-            return "Success: port $pNum PVID set to $vid."
-        }
-        return "% Error: Invalid ZTE V2 command '$cmd'."
     }
 
     private fun handleInterfaceCommand(port: MockPort, cmd: String, lower: String): String {
@@ -567,26 +404,19 @@ class MockSwitchTransport(
                         "Info: Port ${port.name} link-type changed to trunk."
                     }
                     lower.startsWith("undo port trunk allow-pass vlan") -> {
-                        if (lower.contains("all")) {
-                            port.trunkVlans.clear()
-                        } else {
-                            Regex("\\d+").findAll(lower).forEach { port.trunkVlans.remove(it.value.toInt()) }
-                        }
+                        if (lower.contains("all")) port.trunkVlans.clear()
+                        else Regex("\\d+").findAll(lower).forEach { port.trunkVlans.remove(it.value.toInt()) }
                         "Info: Removed trunk allowed VLANs on ${port.name}."
                     }
                     lower.startsWith("port trunk allow-pass vlan") -> {
-                        if (lower.contains("all")) {
-                            port.trunkVlans.addAll(vlans)
-                        } else {
-                            Regex("\\d+").findAll(lower).forEach { port.trunkVlans.add(it.value.toInt()) }
-                        }
+                        if (lower.contains("all")) port.trunkVlans.addAll(vlans)
+                        else Regex("\\d+").findAll(lower).forEach { port.trunkVlans.add(it.value.toInt()) }
                         "Info: Updated trunk allowed VLANs."
                     }
                     lower.startsWith("port default vlan ") -> {
                         val vid = Regex("\\d+").find(lower)?.value?.toInt() ?: 1
-                        if (vid !in vlans) {
-                            "Error: The VLAN $vid does not exist."
-                        } else {
+                        if (vid !in vlans) "Error: The VLAN $vid does not exist."
+                        else {
                             port.pvid = vid
                             "Info: Default VLAN on ${port.name} set to $vid."
                         }
@@ -673,46 +503,6 @@ class MockSwitchTransport(
                     else -> "%Error: Invalid command '$cmd'."
                 }
             }
-
-            MockSwitchProfile.CISCO_IOS, MockSwitchProfile.RUIJIE_RGOS -> {
-                when {
-                    lower == "switchport mode access" -> {
-                        port.linkType = "access"
-                        port.trunkVlans.clear()
-                        "OK."
-                    }
-                    lower == "switchport mode trunk" -> {
-                        port.linkType = "trunk"
-                        "OK."
-                    }
-                    lower.startsWith("switchport access vlan ") -> {
-                        val vid = Regex("\\d+").find(lower)?.value?.toInt() ?: 1
-                        if (vid !in vlans) {
-                            vlans.add(vid)
-                            port.pvid = vid
-                            "% Access VLAN does not exist. Creating vlan $vid"
-                        } else {
-                            port.pvid = vid
-                            "OK."
-                        }
-                    }
-                    lower.startsWith("no switchport trunk allowed vlan") -> {
-                        port.trunkVlans.clear()
-                        "OK."
-                    }
-                    lower.startsWith("switchport trunk allowed vlan") -> {
-                        Regex("\\d+").findAll(lower).forEach { port.trunkVlans.add(it.value.toInt()) }
-                        "OK."
-                    }
-                    lower.startsWith("description ") -> {
-                        port.description = cmd.substringAfter(" ").trim()
-                        "OK."
-                    }
-                    else -> "% Invalid input detected at '^' marker: $cmd"
-                }
-            }
-
-            MockSwitchProfile.ZTE_V2 -> "OK."
         }
     }
 
@@ -764,7 +554,6 @@ class MockSwitchTransport(
             .trim()
         ports.values.firstOrNull { it.name.equals(token.trim(), ignoreCase = true) }?.let { return it }
         ports.values.firstOrNull { it.shortId.equals(clean, ignoreCase = true) }?.let { return it }
-        // Match trailing port index like 1/0/1 -> 0/0/1 when user says "1/0/1" on a 0/0/1 switch if exact not found
         val lastNum = clean.substringAfterLast("/").takeIf { it.all(Char::isDigit) && it.isNotEmpty() }
         if (lastNum != null) {
             ports.values.firstOrNull { it.shortId.endsWith("/$lastNum") || it.shortId == lastNum }?.let { return it }
@@ -773,6 +562,20 @@ class MockSwitchTransport(
     }
 
     private fun buildVersionOutput(): String = when (profile) {
+        MockSwitchProfile.ZTE_V3 -> """
+            ZTE ZXR10 ROS Software, Version V3.00.20 (5950-36TM-H)
+            ZXR10 5950-36TM-H Switch, Copyright (c) 2001-2024 ZTE Corporation
+            System uptime is 63 days, 4 hours, 15 minutes
+            Mainboard: 5950-36TM-H, Hardware Version: V2.1
+            BootROM Version: V3.0.12
+            Running Image: /flash/img/zxr10_5950_v3.bin
+            Interface naming: gei-0/1/1/x, xgei-0/1/1/x
+            VLAN configuration mode: switchvlan-configuration
+            Memory: 2048 MB
+            Flash: 512 MB
+            Temperature: 41C
+        """.trimIndent()
+
         MockSwitchProfile.HUAWEI_VRP -> """
             Huawei Versatile Routing Platform Software
             VRP (R) software, Version 5.170 (S5735 V200R021C00SPC100)
@@ -799,62 +602,6 @@ class MockSwitchTransport(
             Memory: 512MB DDR3
             Flash: 256MB
             Temperature: 38C
-        """.trimIndent()
-
-        MockSwitchProfile.ZTE_V3 -> """
-            ZTE ZXR10 ROS Software, Version V3.00.20 (5950-36TM-H)
-            ZXR10 5950-36TM-H Switch, Copyright (c) 2001-2024 ZTE Corporation
-            System uptime is 63 days, 4 hours, 15 minutes
-            Mainboard: 5950-36TM-H, Hardware Version: V2.1
-            BootROM Version: V3.0.12
-            Running Image: /flash/img/zxr10_5950_v3.bin
-            Interface naming: gei-0/1/1/x, xgei-0/1/1/x
-            VLAN configuration mode: switchvlan-configuration
-            Memory: 2048 MB
-            Flash: 512 MB
-            Temperature: 41C
-        """.trimIndent()
-
-        MockSwitchProfile.ZTE_V2 -> """
-            ZTE ZXR10 2928E Ethernet Switch
-            ROS Software Version: V2.05.11B18 (Legacy V2 CLI)
-            Copyright (c) 2001-2019 ZTE Corporation
-            System uptime is 120 days, 8 hours, 40 minutes
-            Hardware Version: V1.0
-            CLI syntax: set vlan / set port
-            Port range: port 1 - port 24
-            Memory: 128 MB
-            Flash: 32 MB
-            Status: Normal
-            Fan: OK
-        """.trimIndent()
-
-        MockSwitchProfile.CISCO_IOS -> """
-            Cisco IOS XE Software, Version 17.06.05
-            Cisco IOS Software [Bengaluru], Catalyst L3 Switch Software (CAT9K_LITE_IOSXE), Version 17.6.5
-            cisco C9200L-24P-4G (ARM64) processor with 1048576K bytes of memory.
-            Switch-C9200L uptime is 29 days, 14 hours, 5 minutes
-            Model Number : C9200L-24P-4G
-            System Serial Number : JAE26120ABC
-            Base Ethernet MAC Address : 00:50:56:AA:BB:CC
-            Configuration register is 0x102
-            Smart Licensing Status: Registered
-            Switch Ports Model SW Version
-            * 1 28 C9200L-24P-4G 17.6.5
-        """.trimIndent()
-
-        MockSwitchProfile.RUIJIE_RGOS -> """
-            System description      : Ruijie 10G Ethernet Switch(RG-S2910-24GT4XS-E) By Ruijie Networks
-            System start time       : 2026-10-01 08:00:00
-            System uptime           : 89:00:53:12
-            System hardware version : 1.30
-            System software version : RGOS 11.4(1)B70P2
-            System PATCH number     : NA
-            System serial number    : G1Q928000123
-            System boot version     : 1.2.28
-            Module information: Slot 0 RG-S2910-24GT4XS-E
-            Memory: 512M
-            Flash: 128M
         """.trimIndent()
     }
 
@@ -908,31 +655,6 @@ class MockSwitchTransport(
                 appendLine("  switchport trunk vlan ${p.trunkVlans.sorted().joinToString(",")}")
             }
             append(" !")
-        }
-
-        MockSwitchProfile.ZTE_V2 -> buildString {
-            appendLine("! ZTE V2 config for ${p.name}")
-            if (p.linkType == "access") {
-                appendLine("set vlan ${p.pvid} add ${p.name} untag")
-                append("set ${p.name} pvid ${p.pvid}")
-            } else {
-                p.trunkVlans.sorted().forEach { v ->
-                    appendLine("set vlan $v add ${p.name} tag")
-                }
-                append("set ${p.name} pvid ${p.pvid}")
-            }
-        }
-
-        MockSwitchProfile.CISCO_IOS, MockSwitchProfile.RUIJIE_RGOS -> buildString {
-            appendLine("interface ${p.name}")
-            if (p.description.isNotBlank()) appendLine(" description ${p.description}")
-            appendLine(" switchport mode ${p.linkType}")
-            if (p.linkType == "access") {
-                appendLine(" switchport access vlan ${p.pvid}")
-            } else {
-                appendLine(" switchport trunk allowed vlan ${p.trunkVlans.sorted().joinToString(",")}")
-            }
-            append("end")
         }
     }
 
@@ -993,6 +715,15 @@ class MockSwitchTransport(
               display lldp neighbor brief
         """.trimIndent()
 
+        MockSwitchProfile.H3C_COMWARE -> """
+            Available H3C Comware commands for '$partial':
+              port link-type { access | trunk | hybrid }
+              port access vlan <vlan-id>
+              undo port trunk permit vlan { all | <vlan-id> }
+              display current-configuration interface <name>
+              display lldp neighbor-information list
+        """.trimIndent()
+
         MockSwitchProfile.ZTE_V3 -> """
             Available ZXR10 V3 commands:
               switchvlan-configuration
@@ -1001,25 +732,6 @@ class MockSwitchTransport(
               switchport access vlan <1-4094>
               show running-config-interface <intf>
               show lldp entry
-        """.trimIndent()
-
-        MockSwitchProfile.ZTE_V2 -> """
-            Available ZXR10 V2 commands:
-              create vlan <vlan-id>
-              set vlan <vlan-id> enable
-              set vlan <vlan-id> add port <port-id> { untag | tag }
-              set port <port-id> pvid <vlan-id>
-              show vlan
-              show running-config
-        """.trimIndent()
-
-        else -> """
-            Available commands for '$partial':
-              switchport mode { access | trunk }
-              switchport access vlan <1-4094>
-              show interfaces status
-              show running-config interface <intf>
-              show lldp neighbors
         """.trimIndent()
     }
 }
