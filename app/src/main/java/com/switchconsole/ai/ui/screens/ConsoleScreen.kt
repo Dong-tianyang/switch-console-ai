@@ -84,6 +84,7 @@ fun ConsoleScreen(
     hasAudioPermission: Boolean,
     onRequestAudioPermission: () -> Unit,
     onOpenConnectionDialog: () -> Unit,
+    onQuickConnectUsb: () -> Unit,
     onDisconnect: () -> Unit,
     onSwitchBaudRate: (Int) -> Unit,
     onReInitDevice: () -> Unit,
@@ -117,7 +118,7 @@ fun ConsoleScreen(
             .fillMaxSize()
             .background(NocColors.Background)
     ) {
-        // 1. Top Status & Connection Header
+        // 1. Top Status & Explicit Connect/Disconnect Header
         Surface(
             color = NocColors.Surface,
             tonalElevation = 2.dp,
@@ -126,21 +127,24 @@ fun ConsoleScreen(
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    // Connection Status Pill
+                    // Device Info Summary
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (isConnected) NocColors.Emerald.copy(alpha = 0.15f)
-                                else NocColors.SurfaceVariant
-                            )
+                            .background(NocColors.SurfaceVariant)
                             .border(
                                 1.dp,
-                                if (isConnected) NocColors.Emerald else NocColors.Border,
+                                when (connectionState) {
+                                    is ConnectionState.Connected -> NocColors.Emerald
+                                    is ConnectionState.Connecting -> NocColors.Amber
+                                    is ConnectionState.Error -> NocColors.Crimson
+                                    is ConnectionState.Disconnected -> NocColors.Border
+                                },
                                 RoundedCornerShape(10.dp)
                             )
                             .clickable { onOpenConnectionDialog() }
@@ -148,7 +152,7 @@ fun ConsoleScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(8.dp)
+                                .size(9.dp)
                                 .clip(CircleShape)
                                 .background(
                                     when (connectionState) {
@@ -164,29 +168,30 @@ fun ConsoleScreen(
                             Text(
                                 text = when (connectionState) {
                                     is ConnectionState.Connected -> connectionState.label
-                                    is ConnectionState.Connecting -> connectionState.label
-                                    is ConnectionState.Error -> "连接异常（点击重连）"
-                                    is ConnectionState.Disconnected -> "未连接 Console（点击接入）"
+                                    is ConnectionState.Connecting -> "正在连接..."
+                                    is ConnectionState.Error -> "连接失败"
+                                    is ConnectionState.Disconnected -> "未连接交换机"
                                 },
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Bold,
                                 color = NocColors.TextPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (isConnected) {
-                                Text(
-                                    text = deviceContext.summaryLabel,
-                                    fontSize = 11.sp,
-                                    color = NocColors.Cyan,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(
+                                text = when (connectionState) {
+                                    is ConnectionState.Connected -> deviceContext.summaryLabel
+                                    is ConnectionState.Connecting -> connectionState.label
+                                    is ConnectionState.Error -> "点击右侧按钮重新连接"
+                                    is ConnectionState.Disconnected -> "支持 FT232R 串口线 / 模拟交换机"
+                                },
+                                fontSize = 11.sp,
+                                color = if (isConnected) NocColors.Cyan else NocColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
-
-                    Spacer(Modifier.width(6.dp))
 
                     // Baud Rate Selector
                     Box {
@@ -201,7 +206,7 @@ fun ConsoleScreen(
                                 fontSize = 11.sp,
                                 fontFamily = FontFamily.Monospace,
                                 color = NocColors.Cyan,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp)
                             )
                         }
                         DropdownMenu(
@@ -220,22 +225,48 @@ fun ConsoleScreen(
                         }
                     }
 
+                    // Explicit Primary Connect / Disconnect Button
                     if (isConnected) {
                         IconButton(onClick = onReInitDevice, modifier = Modifier.size(34.dp)) {
                             Icon(Icons.Default.Refresh, contentDescription = "重新探测", tint = NocColors.Cyan, modifier = Modifier.size(18.dp))
                         }
-                        IconButton(onClick = onDisconnect, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Default.LinkOff, contentDescription = "断开", tint = NocColors.Crimson, modifier = Modifier.size(18.dp))
+                        Button(
+                            onClick = onDisconnect,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                containerColor = NocColors.Crimson,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            Text("断开", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     } else {
-                        IconButton(onClick = onOpenConnectionDialog, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Default.Cable, contentDescription = "连接", tint = NocColors.Cyan, modifier = Modifier.size(18.dp))
+                        Button(
+                            onClick = onOpenConnectionDialog,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                containerColor = NocColors.Emerald,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Text("连接交换机", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
 
+                // Explicit Persistent Connection Result Feedback Banner
+                Spacer(Modifier.height(6.dp))
+                ConnectionResultBanner(
+                    connectionState = connectionState,
+                    deviceContext = deviceContext,
+                    isInitializing = isInitializing,
+                    onRetryOrConnect = onOpenConnectionDialog
+                )
+
                 if (isInitializing) {
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
                     LinearProgressIndicator(
                         modifier = Modifier.fillMaxWidth().height(2.dp),
                         color = NocColors.Cyan
@@ -260,20 +291,39 @@ fun ConsoleScreen(
                         .align(Alignment.Center)
                         .padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
                         text = "SwitchConsole AI 终端就绪",
                         color = NocColors.Cyan,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp
+                        fontSize = 16.sp
                     )
                     Text(
-                        text = "1. 点击顶部接入 USB Console 线（优先适配 FTDI FT232R，兼容 CH340 / CP2102 / PL2303）\n2. 无硬件时可直接选择「模拟交换机」体验中兴 V3 / 华为 / 华三 H3C\n3. 按住底部按钮语音下发指令，或随时在下方手动输入 CLI 接管",
-                        color = NocColors.TextMuted,
+                        text = "请先连接交换机 Console 口（优先适配 FTDI FT232R 有线串口线，兼容 CH340 / CP2102），或直接接入内置模拟交换机体验全流程：",
+                        color = NocColors.TextSecondary,
                         fontSize = 12.sp,
                         lineHeight = 18.sp
                     )
+                    Button(
+                        onClick = onQuickConnectUsb,
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                            containerColor = NocColors.Emerald,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Cable, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("一键连接有线 USB Console (FT232R)", fontWeight = FontWeight.Bold)
+                    }
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = onOpenConnectionDialog,
+                        border = BorderStroke(1.dp, NocColors.Cyan),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("选择设备 / 接入模拟交换机 (中兴V3 · 华为 · 华三)", color = NocColors.Cyan)
+                    }
                 }
             } else {
                 LazyColumn(
@@ -567,6 +617,112 @@ private fun WorkflowStatusBanner(workflowPhase: AiWorkflowPhase) {
         }
 
         else -> Unit
+    }
+}
+
+@Composable
+private fun ConnectionResultBanner(
+    connectionState: ConnectionState,
+    deviceContext: DeviceContext,
+    isInitializing: Boolean,
+    onRetryOrConnect: () -> Unit
+) {
+    when (connectionState) {
+        is ConnectionState.Connected -> {
+            val statusText = if (isInitializing) {
+                "✅ 串口已连接 (${connectionState.baudRate} 8N1)，正在自动识别交换机型号..."
+            } else {
+                "✅ 连接成功 · ${deviceContext.summaryLabel} (${connectionState.baudRate} 8N1)"
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(NocColors.Emerald.copy(alpha = 0.14f))
+                    .border(1.dp, NocColors.Emerald.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = statusText,
+                    color = NocColors.Emerald,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        is ConnectionState.Connecting -> {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(NocColors.Amber.copy(alpha = 0.14f))
+                    .border(1.dp, NocColors.Amber.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                    color = NocColors.Amber
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "⏳ ${connectionState.label}",
+                    color = NocColors.Amber,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        is ConnectionState.Error -> {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(NocColors.Crimson.copy(alpha = 0.16f))
+                    .border(1.dp, NocColors.Crimson, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "❌ 连接失败：${connectionState.message}",
+                    color = NocColors.Crimson,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(6.dp))
+                TextButton(
+                    onClick = onRetryOrConnect,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                ) {
+                    Text("重试", color = NocColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        is ConnectionState.Disconnected -> {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(NocColors.SurfaceVariant)
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = "⚪ 当前未连接交换机，点击右上角「连接交换机」开始接入",
+                    color = NocColors.TextSecondary,
+                    fontSize = 11.sp
+                )
+            }
+        }
     }
 }
 

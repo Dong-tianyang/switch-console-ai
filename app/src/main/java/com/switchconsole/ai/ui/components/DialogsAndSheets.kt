@@ -539,10 +539,11 @@ fun SafetyBlockedDialog(
 }
 
 /**
- * 连接管理弹窗：支持 USB Console 线、6品牌模拟交换机、蓝牙串口 (SPP) 三种接入方式。
+ * 连接管理弹窗：支持 USB Console 线（优先 FTDI FT232R）、3 品牌模拟交换机、蓝牙串口 (SPP) 三种接入方式。
  */
 @Composable
 fun ConnectionDialog(
+    connectionState: com.switchconsole.ai.model.ConnectionState,
     usbDevices: List<UsbDeviceSummary>,
     btDevices: List<BluetoothDeviceSummary>,
     defaultBaudRate: Int,
@@ -550,6 +551,7 @@ fun ConnectionDialog(
     onConnectUsb: (Int?, Int) -> Unit,
     onConnectMock: (MockSwitchProfile) -> Unit,
     onConnectBluetooth: (String) -> Unit,
+    onDisconnect: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -562,7 +564,7 @@ fun ConnectionDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
-                .heightIn(max = 600.dp),
+                .heightIn(max = 640.dp),
             shape = RoundedCornerShape(16.dp),
             color = NocColors.Surface,
             border = BorderStroke(1.dp, NocColors.Border)
@@ -580,9 +582,35 @@ fun ConnectionDialog(
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(onClick = onRefresh) {
-                        Icon(Icons.Default.Refresh, contentDescription = "刷新", tint = NocColors.Cyan)
+                        Icon(Icons.Default.Refresh, contentDescription = "刷新设备", tint = NocColors.Cyan)
                     }
                 }
+
+                // Current connection status banner inside dialog
+                val statusColor = when (connectionState) {
+                    is com.switchconsole.ai.model.ConnectionState.Connected -> NocColors.Emerald
+                    is com.switchconsole.ai.model.ConnectionState.Connecting -> NocColors.Amber
+                    is com.switchconsole.ai.model.ConnectionState.Error -> NocColors.Crimson
+                    is com.switchconsole.ai.model.ConnectionState.Disconnected -> NocColors.TextSecondary
+                }
+                val statusLabel = when (connectionState) {
+                    is com.switchconsole.ai.model.ConnectionState.Connected -> "✅ 当前已连接：${connectionState.label} (${connectionState.baudRate} 8N1)"
+                    is com.switchconsole.ai.model.ConnectionState.Connecting -> "⏳ ${connectionState.label}"
+                    is com.switchconsole.ai.model.ConnectionState.Error -> "❌ 上次连接失败：${connectionState.message}"
+                    is com.switchconsole.ai.model.ConnectionState.Disconnected -> "⚪ 当前未连接，请选择下方方式点击「立即连接」"
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(statusColor.copy(alpha = 0.14f))
+                        .border(1.dp, statusColor.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                ) {
+                    Text(text = statusLabel, color = statusColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+
+                Spacer(Modifier.height(8.dp))
 
                 TabRow(
                     selectedTabIndex = selectedTab,
@@ -592,7 +620,7 @@ fun ConnectionDialog(
                     Tab(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
-                        text = { Text("USB Console", fontSize = 12.sp) },
+                        text = { Text("USB 串口线", fontSize = 12.sp) },
                         icon = { Icon(Icons.Default.Usb, null, modifier = Modifier.size(16.dp)) }
                     )
                     Tab(
@@ -630,20 +658,33 @@ fun ConnectionDialog(
                                 }
                             }
                             Text(
-                                text = "免 Root 支持：FTDI (FT232RL)、CH340/CH341、CP2102、PL2303、CDC",
+                                text = "优先适配：FTDI FT232R (0x0403:0x6001)，同时兼容 CH340 / CP2102 / PL2303 / CDC",
                                 fontSize = 11.sp,
                                 color = NocColors.TextMuted
                             )
+                            Button(
+                                onClick = {
+                                    onRefresh()
+                                    onConnectUsb(usbDevices.firstOrNull()?.deviceId, selectedBaud)
+                                    onDismiss()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = NocColors.Emerald, contentColor = Color.White),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Usb, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("一键扫描并连接 USB 串口 (${selectedBaud} 8N1)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
                             if (usbDevices.isEmpty()) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(NocColors.TerminalBg)
-                                        .padding(14.dp)
+                                        .padding(12.dp)
                                 ) {
                                     Text(
-                                        text = "未检测到 USB 转串口线。\n请插入 Type-C 转 RJ45 Console 线并确认手机已开启 OTG 功能，然后点击右上角刷新；无硬件时可切换至「模拟交换机」体验全流程。",
+                                        text = "当前列表未检测到已插入的 USB 串口线。\n请插入 FTDI FT232R 有线 Console 线后点击上方绿色按钮或右上角刷新；无硬件可切到「模拟交换机」。",
                                         fontSize = 12.sp,
                                         color = NocColors.TextSecondary
                                     )
@@ -652,28 +693,32 @@ fun ConnectionDialog(
                                 usbDevices.forEach { dev ->
                                     Card(
                                         colors = CardDefaults.cardColors(containerColor = NocColors.SurfaceVariant),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                onConnectUsb(dev.deviceId, selectedBaud)
-                                                onDismiss()
-                                            }
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(12.dp),
+                                            modifier = Modifier.padding(10.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Icon(Icons.Default.Usb, null, tint = NocColors.Cyan)
-                                            Spacer(Modifier.width(10.dp))
+                                            Spacer(Modifier.width(8.dp))
                                             Column(modifier = Modifier.weight(1f)) {
-                                                Text(dev.chipFamily, color = NocColors.TextPrimary, fontWeight = FontWeight.SemiBold)
+                                                Text(dev.chipFamily, color = NocColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                                 Text(
                                                     "${dev.productName} · VID:0x${dev.vendorId.toString(16)} PID:0x${dev.productId.toString(16)}",
                                                     fontSize = 11.sp,
                                                     color = NocColors.TextSecondary
                                                 )
                                             }
-                                            Text("连接", color = NocColors.Emerald, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            Spacer(Modifier.width(6.dp))
+                                            Button(
+                                                onClick = {
+                                                    onConnectUsb(dev.deviceId, selectedBaud)
+                                                    onDismiss()
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = NocColors.Emerald, contentColor = Color.White)
+                                            ) {
+                                                Text("立即连接", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            }
                                         }
                                     }
                                 }
@@ -682,31 +727,35 @@ fun ConnectionDialog(
 
                         1 -> {
                             Text(
-                                text = "内置多品牌仿真交换机（无需物理 Console 线即可测试指纹探测、分页处理、Trunk 转 Access 报错自纠、LLDP 告警与回滚）：",
+                                text = "内置三品牌仿真交换机（中兴 V3 / 华为 VRP / 华三 H3C），点击「立即连接」即可开始体验：",
                                 fontSize = 12.sp,
                                 color = NocColors.TextSecondary
                             )
                             MockSwitchProfile.entries.forEach { profile ->
                                 Card(
                                     colors = CardDefaults.cardColors(containerColor = NocColors.SurfaceVariant),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            onConnectMock(profile)
-                                            onDismiss()
-                                        }
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(12.dp),
+                                        modifier = Modifier.padding(10.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Default.Build, null, tint = NocColors.Emerald, modifier = Modifier.size(20.dp))
-                                        Spacer(Modifier.width(10.dp))
+                                        Icon(Icons.Default.Build, null, tint = NocColors.Emerald, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(profile.displayName, color = NocColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                            Text(profile.displayName, color = NocColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                             Text(profile.description, color = NocColors.TextSecondary, fontSize = 11.sp)
                                         }
-                                        Text("接入", color = NocColors.Cyan, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        Spacer(Modifier.width(6.dp))
+                                        Button(
+                                            onClick = {
+                                                onConnectMock(profile)
+                                                onDismiss()
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = NocColors.Cyan, contentColor = Color.Black)
+                                        ) {
+                                            Text("立即连接", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
                                     }
                                 }
                             }
@@ -736,24 +785,28 @@ fun ConnectionDialog(
                                 btDevices.forEach { dev ->
                                     Card(
                                         colors = CardDefaults.cardColors(containerColor = NocColors.SurfaceVariant),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                onConnectBluetooth(dev.address)
-                                                onDismiss()
-                                            }
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(12.dp),
+                                            modifier = Modifier.padding(10.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Icon(Icons.Default.Bluetooth, null, tint = NocColors.Cyan)
-                                            Spacer(Modifier.width(10.dp))
+                                            Spacer(Modifier.width(8.dp))
                                             Column(modifier = Modifier.weight(1f)) {
-                                                Text(dev.name, color = NocColors.TextPrimary, fontWeight = FontWeight.SemiBold)
+                                                Text(dev.name, color = NocColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                                 Text(dev.address, fontSize = 11.sp, color = NocColors.TextSecondary)
                                             }
-                                            Text("连接", color = NocColors.Emerald, fontWeight = FontWeight.Bold)
+                                            Spacer(Modifier.width(6.dp))
+                                            Button(
+                                                onClick = {
+                                                    onConnectBluetooth(dev.address)
+                                                    onDismiss()
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = NocColors.Emerald, contentColor = Color.White)
+                                            ) {
+                                                Text("立即连接", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            }
                                         }
                                     }
                                 }
@@ -763,7 +816,24 @@ fun ConnectionDialog(
                 }
 
                 Spacer(Modifier.height(10.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (connectionState is com.switchconsole.ai.model.ConnectionState.Connected) {
+                        OutlinedButton(
+                            onClick = {
+                                onDisconnect()
+                                onDismiss()
+                            },
+                            border = BorderStroke(1.dp, NocColors.Crimson)
+                        ) {
+                            Text("断开当前连接", color = NocColors.Crimson, fontSize = 12.sp)
+                        }
+                    } else {
+                        Spacer(Modifier.width(1.dp))
+                    }
                     TextButton(onClick = onDismiss) { Text("关闭") }
                 }
             }

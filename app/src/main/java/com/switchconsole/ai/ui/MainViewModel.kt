@@ -90,8 +90,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 baudRate = baudRate,
                 autoProbeBaud = llmConfig.value.autoProbeBaudRate
             )
-            if (res.isFailure) {
-                showToast(res.exceptionOrNull()?.message ?: "USB 串口连接失败")
+            if (res.isSuccess) {
+                showToast("✅ USB 串口连接成功 (${baudRate} 8N1)")
+            } else {
+                showToast("❌ USB 连接失败：${res.exceptionOrNull()?.message ?: "未检测到串口线"}")
             }
         }
     }
@@ -104,8 +106,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 baudRate = llmConfig.value.defaultBaudRate,
                 autoProbeBaud = false
             )
-            if (res.isFailure) {
-                showToast(res.exceptionOrNull()?.message ?: "蓝牙串口连接失败")
+            if (res.isSuccess) {
+                showToast("✅ 蓝牙串口连接成功")
+            } else {
+                showToast("❌ 蓝牙连接失败：${res.exceptionOrNull()?.message ?: "未知错误"}")
             }
         }
     }
@@ -118,7 +122,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 baudRate = llmConfig.value.defaultBaudRate,
                 autoProbeBaud = false
             )
-            showToast("已连接模拟交换机：${profile.displayName}")
+            showToast("✅ 连接成功：${profile.displayName}")
         }
     }
 

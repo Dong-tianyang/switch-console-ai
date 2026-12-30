@@ -274,6 +274,10 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
                         viewModel.refreshDevices()
                         showConnectionDialog = true
                     },
+                    onQuickConnectUsb = {
+                        viewModel.refreshDevices()
+                        viewModel.connectUsb()
+                    },
                     onDisconnect = { viewModel.disconnect() },
                     onSwitchBaudRate = { viewModel.switchBaudRate(it) },
                     onReInitDevice = { viewModel.reInitializeDevice() },
@@ -333,6 +337,7 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
     // ---- Modal Dialogs Driven by Workflow State ----
     if (showConnectionDialog) {
         ConnectionDialog(
+            connectionState = connectionState,
             usbDevices = usbDevices,
             btDevices = btDevices,
             defaultBaudRate = llmConfig.defaultBaudRate,
@@ -340,6 +345,7 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
             onConnectUsb = { devId, baud -> viewModel.connectUsb(devId, baud) },
             onConnectMock = { profile -> viewModel.connectMockSwitch(profile) },
             onConnectBluetooth = { addr -> viewModel.connectBluetooth(addr) },
+            onDisconnect = { viewModel.disconnect() },
             onDismiss = { showConnectionDialog = false }
         )
     }
