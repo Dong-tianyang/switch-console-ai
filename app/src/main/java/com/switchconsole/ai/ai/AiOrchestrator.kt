@@ -233,20 +233,34 @@ class AiOrchestrator(
         isCorrection: Boolean,
         previousError: String?
     ) {
-        val tools = AiPrompts.buildToolsSchema()
+        val allTools = AiPrompts.buildToolsSchema()
+        val finalTools = JSONArray().apply {
+            for (i in 0 until allTools.length()) {
+                val t = allTools.getJSONObject(i)
+                val fnName = t.optJSONObject("function")?.optString("name")
+                if (fnName != "run_readonly_command") put(t)
+            }
+        }
         val device = sessionManager.deviceContext.value
         val deviceName = device.hostname.ifBlank { device.model }
-        val maxTurns = 8
+        val maxTurns = if (isCorrection) 4 else 8
+        var consecutiveReconFailures = 0
 
         for (turn in 1..maxTurns) {
+            val forceConverge = (turn == maxTurns) || (consecutiveReconFailures >= 2)
             _phase.value = AiWorkflowPhase.ReconRunning(
                 utterance = utterance,
-                statusText = if (isCorrection) "AI 正在分析报错并生成修正方案..." else "DeepSeek 正在思考与侦察（第 $turn 轮）...",
+                statusText = when {
+                    isCorrection -> "DeepSeek 正在生成修正方案（第 $turn 轮）..."
+                    forceConverge -> "DeepSeek 正在汇总结论与方案..."
+                    else -> "DeepSeek 正在思考与侦察（第 $turn 轮）..."
+                },
                 steps = lastReconSteps.toList()
             )
 
             sanitizeConversationHistory()
-            val respResult = llmClient.chatWithTools(llmConfig, activeConversation, tools)
+            val toolsForTurn = if (forceConverge) finalTools else allTools
+            val respResult = llmClient.chatWithTools(llmConfig, activeConversation, toolsForTurn)
             if (respResult.isFailure) {
                 val errMsg = respResult.exceptionOrNull()?.message ?: "AI 调用失败"
                 appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = "调用 DeepSeek 失败：$errMsg", isError = true))
@@ -301,8 +315,10 @@ class AiOrchestrator(
                         val safety = SafetyGuard.validateReadOnlyCommand(cmd)
                         val toolOutput: String
                         if (!safety.allowed) {
-                            toolOutput = "BLOCKED BY SAFETY GUARD: ${safety.reason}"
-                            lastReconSteps.add(ReconTraceStep(cmd, toolOutput, isError = true))
+                            consecutiveReconFailures++
+                            toolOutput = "BLOCKED BY SAFETY GUARD: ${safety.reason}\n" +
+                                "提示：只读侦察禁止进入配置视图，请勿重复尝试；请直接基于已有报错调用 propose_config_change 给出修正方案，或直接用中文向用户说明。"
+                            lastReconSteps.add(ReconTraceStep(cmd, "BLOCKED BY SAFETY GUARD: ${safety.reason}", isError = true))
                             auditLogger?.log(
                                 deviceName = deviceName,
                                 vendor = device.vendor.displayName,
@@ -311,6 +327,7 @@ class AiOrchestrator(
                                 detail = safety.reason
                             )
                         } else if (sessionManager.connectionState.value !is ConnectionState.Connected) {
+                            consecutiveReconFailures++
                             toolOutput = "SWITCH NOT CONNECTED: 请先连接交换机 Console 口后再采集现网状态。"
                             lastReconSteps.add(ReconTraceStep(cmd, toolOutput, isError = true))
                         } else {
@@ -320,14 +337,21 @@ class AiOrchestrator(
                                 steps = lastReconSteps.toList()
                             )
                             val cmdResp = sessionManager.executeCommand(cmd, timeoutMs = 5000L, autoHandlePager = true)
-                            toolOutput = cmdResp.output.ifBlank { "(无回显)" }.take(3500)
+                            val rawOutput = cmdResp.output.ifBlank { "(无回显)" }.take(3500)
+                            if (cmdResp.cliError != null) {
+                                consecutiveReconFailures++
+                                toolOutput = "$rawOutput\n提示：该只读命令在当前视图报错，请勿重复试探；请直接调用 propose_config_change 给出修正方案或直接用中文回复。"
+                            } else {
+                                consecutiveReconFailures = 0
+                                toolOutput = rawOutput
+                            }
                             if (cmd.contains("lldp", ignoreCase = true) || cmd.contains("cdp", ignoreCase = true)) {
-                                collectedLldpOutputs.appendLine(toolOutput)
+                                collectedLldpOutputs.appendLine(rawOutput)
                             }
                             lastReconSteps.add(
                                 ReconTraceStep(
                                     command = cmd,
-                                    outputPreview = toolOutput.lines().take(3).joinToString(" | ").take(140),
+                                    outputPreview = rawOutput.lines().take(3).joinToString(" | ").take(140),
                                     isError = cmdResp.cliError != null
                                 )
                             )
@@ -336,7 +360,7 @@ class AiOrchestrator(
                                 vendor = device.vendor.displayName,
                                 category = AuditCategory.AI_RECON,
                                 summary = "只读侦察: $cmd ($purpose)",
-                                detail = toolOutput.take(1200)
+                                detail = rawOutput.take(1200)
                             )
                         }
 
@@ -476,7 +500,7 @@ class AiOrchestrator(
             }
         }
 
-        val limitMsg = "AI 侦察轮次已达上限，请直接告诉我更具体的接口名或目标 VLAN。"
+        val limitMsg = "AI 分析轮次已达上限，请补充更具体的信息，或直接切到「交换机终端」手动执行。"
         appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = limitMsg, isError = true))
         _phase.value = AiWorkflowPhase.Error(limitMsg)
     }

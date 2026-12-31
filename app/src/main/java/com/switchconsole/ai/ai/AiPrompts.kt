@@ -36,11 +36,12 @@ object AiPrompts {
                  (b) 目标端口当前配置（及同机样例或 `?` 帮助）；
                  (c) 目标 VLAN 是否已存在（不存在须自动补齐创建 VLAN 命令）；
                  (d) 目标端口 LLDP/CDP 邻居（若对端是交换机/路由器/防火墙/AP，必须在 `lldp_warning` 中明确预警）。
-            3. 各主流品牌前置冲突处理规范：
-               - 华为 VRP：Trunk 转 Access 前需先清理 `undo port trunk allow-pass vlan all`（或对应 VLAN），再 `port link-type access`、`port default vlan <id>`。
+            3. 各主流品牌前置冲突与实机常见语法差异：
+               - 华为 VRP：Trunk 转 Access 前需先清理 `undo port trunk allow-pass vlan all`（或对应 VLAN），再 `port link-type access`、`port default vlan <id>`；**取消 Console 密码认证优先使用 `undo authentication-mode`（多数 VRP 版本不支持 `authentication-mode none`）**。
                - 华三 Comware：Trunk 转 Access 前需先清理 `undo port trunk permit vlan ...`，再 `port link-type access`、`port access vlan <id>`。
                - 中兴 ZXR10 V3/V6（5950/9904）：`configure terminal` -> `vlan <id>` -> `exit` -> `switchvlan-configuration` -> `interface gei-0/1/1/x` -> `switchport mode access` -> `switchport access vlan <id>` -> `end`。
                - 每次 `propose_config_change` 必须提供完整的 `rollback_commands` 用于一键回滚。
+               - 报错自纠原则：`run_readonly_command` 只能在 exec/用户视图执行只读命令（不能进入 `system-view` / 子视图）。如果只读试探被拦截或报错，**切勿重复试探**，请直接根据报错和厂商真实语法调用 `propose_config_change` 给出修正方案，或直接用中文回复向工程师说明原因。
             4. 严禁生成 reboot / reload / reset saved-configuration / erase / format / undo vlan / 批量 shutdown 等高危命令。
             5. 对话回复风格：像经验丰富的网络同事在微信里回复一样——重点清晰、简洁自然、不说废话。
             """.trimIndent()

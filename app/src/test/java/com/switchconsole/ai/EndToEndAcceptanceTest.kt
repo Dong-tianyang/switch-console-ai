@@ -393,4 +393,75 @@ class EndToEndAcceptanceTest {
 
         session.disconnect()
     }
+
+    @Test
+    fun acceptanceCase6_reconFailureForcesConvergenceInsteadOfTurnLimit() = runBlocking {
+        val snapFile = File.createTempFile("snaps_converge", ".json").apply { deleteOnExit() }
+        val session = ConsoleSessionManager()
+        session.connect(MockSwitchTransport(MockSwitchProfile.HUAWEI_VRP), baudRate = 9600, autoProbeBaud = false)
+
+        val observedToolsPerTurn = mutableListOf<List<String>>()
+        val queue = ArrayDeque(
+            listOf(
+                // Turn 1: blocked non-readonly recon probe (consecutiveReconFailures -> 1)
+                toolResponse(
+                    "f1",
+                    "run_readonly_command",
+                    JSONObject().put("command", "system-view").put("purpose", "尝试进入视图查帮助")
+                ),
+                // Turn 2: another blocked recon probe (consecutiveReconFailures -> 2)
+                toolResponse(
+                    "f2",
+                    "run_readonly_command",
+                    JSONObject().put("command", "user-interface console 0").put("purpose", "尝试进 console 视图")
+                ),
+                // Turn 3: run_readonly_command MUST be stripped from tools -> LLM converges to propose_config_change
+                toolResponse(
+                    "f3",
+                    "propose_config_change",
+                    JSONObject()
+                        .put("target_interface", "Console 0")
+                        .put("current_port_config", "authentication-mode password")
+                        .put("lldp_warning", "")
+                        .put(
+                            "commands",
+                            JSONArray(listOf("system-view", "user-interface console 0", "undo authentication-mode", "return"))
+                        )
+                        .put("rollback_commands", JSONArray())
+                        .put("rationale", "华为 VRP 取消 Console 密码使用 undo authentication-mode")
+                )
+            )
+        )
+        val recordingLlm = object : LlmClient {
+            override suspend fun chatWithTools(
+                config: LlmConfig,
+                messages: JSONArray,
+                tools: JSONArray
+            ): Result<LlmAssistantResponse> {
+                val names = (0 until tools.length()).map {
+                    tools.getJSONObject(it).getJSONObject("function").getString("name")
+                }
+                observedToolsPerTurn.add(names)
+                return Result.success(queue.removeFirst())
+            }
+
+            override suspend fun testConnection(config: LlmConfig): Result<String> = Result.success("OK")
+        }
+
+        val orchestrator = AiOrchestrator(session, recordingLlm, SnapshotRepository(snapFile))
+        orchestrator.processUserInstruction("帮我去掉 console 密码", testConfig)
+
+        assertEquals(3, observedToolsPerTurn.size)
+        assertTrue(observedToolsPerTurn[0].contains("run_readonly_command"))
+        assertTrue(observedToolsPerTurn[1].contains("run_readonly_command"))
+        // On turn 3 after 2 consecutive recon failures, run_readonly_command MUST be removed to force convergence!
+        assertTrue("Expected run_readonly_command stripped on convergence turn, got ${observedToolsPerTurn[2]}",
+            !observedToolsPerTurn[2].contains("run_readonly_command"))
+        assertTrue(observedToolsPerTurn[2].contains("propose_config_change"))
+        assertTrue(orchestrator.phase.value is AiWorkflowPhase.ProposingChange)
+        val prop = (orchestrator.phase.value as AiWorkflowPhase.ProposingChange).proposal
+        assertTrue(prop.commands.contains("undo authentication-mode"))
+
+        session.disconnect()
+    }
 }
