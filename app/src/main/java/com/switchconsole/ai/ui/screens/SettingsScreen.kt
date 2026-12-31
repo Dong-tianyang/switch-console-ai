@@ -54,11 +54,15 @@ fun SettingsScreen(
     var baseUrl by remember(config) { mutableStateOf(config.baseUrl) }
     var apiKey by remember(config) { mutableStateOf(config.apiKey) }
     var model by remember(config) { mutableStateOf(config.model) }
+    var asrBaseUrl by remember(config) { mutableStateOf(config.asrBaseUrl) }
+    var asrApiKey by remember(config) { mutableStateOf(config.asrApiKey) }
+    var asrModel by remember(config) { mutableStateOf(config.asrModel) }
     var ttsEnabled by remember(config) { mutableStateOf(config.ttsEnabled) }
     var autoProbeBaud by remember(config) { mutableStateOf(config.autoProbeBaudRate) }
     var defaultBaud by remember(config) { mutableIntStateOf(config.defaultBaudRate) }
     var extraHint by remember(config) { mutableStateOf(config.extraSystemHint) }
     var showKey by remember { mutableStateOf(false) }
+    var showAsrKey by remember { mutableStateOf(false) }
 
     fun currentDraft() = LlmConfig(
         baseUrl = baseUrl,
@@ -68,7 +72,10 @@ fun SettingsScreen(
         ttsEnabled = ttsEnabled,
         autoProbeBaudRate = autoProbeBaud,
         defaultBaudRate = defaultBaud,
-        extraSystemHint = extraHint
+        extraSystemHint = extraHint,
+        asrBaseUrl = asrBaseUrl,
+        asrApiKey = asrApiKey,
+        asrModel = asrModel
     )
 
     Column(
@@ -80,7 +87,7 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "AI 模型与串口设置",
+            text = "AI 模型、语音与串口设置",
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
             color = NocColors.TextPrimary
@@ -176,6 +183,76 @@ fun SettingsScreen(
                     ) {
                         Text("保存设置")
                     }
+                }
+            }
+        }
+
+        // Cloud ASR Card (Solves Xiaomi HyperOS system speech error code 2!)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = NocColors.Surface),
+            border = BorderStroke(1.dp, NocColors.Border),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "微信式按住说话 · 云端语音转文字（强烈推荐小米 15 开启）",
+                    color = NocColors.Purple,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+                Text(
+                    text = "国行小米 HyperOS 内置系统语音常报 code=2。配置硅基流动（siliconflow.cn 免费 SenseVoiceSmall）后，按住说话实时波形录音并秒转中文，彻底不报错！",
+                    color = NocColors.TextSecondary,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    LlmConfig.ASR_PRESETS.forEach { preset ->
+                        FilterChip(
+                            selected = asrModel == preset.defaultModel,
+                            onClick = {
+                                asrBaseUrl = preset.baseUrl
+                                asrModel = preset.defaultModel
+                            },
+                            label = { Text(preset.name, fontSize = 11.sp) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = asrBaseUrl,
+                    onValueChange = { asrBaseUrl = it },
+                    label = { Text("语音接口 Base URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = asrApiKey,
+                    onValueChange = { asrApiKey = it },
+                    label = { Text("语音 API Key（留空则尝试本机系统语音）") },
+                    singleLine = true,
+                    visualTransformation = if (showAsrKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        androidx.compose.material3.TextButton(onClick = { showAsrKey = !showAsrKey }) {
+                            Text(if (showAsrKey) "隐藏" else "显示", fontSize = 11.sp)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = asrModel,
+                    onValueChange = { asrModel = it },
+                    label = { Text("语音模型名") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = { onSave(currentDraft()) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("保存语音识别设置")
                 }
             }
         }

@@ -317,4 +317,61 @@ class EndToEndAcceptanceTest {
 
         session.disconnect()
     }
+
+    @Test
+    fun acceptanceCase5_multiTurnDiscussBeforeGeneratingCli() = runBlocking {
+        val snapFile = File.createTempFile("snaps_chat", ".json").apply { deleteOnExit() }
+        val session = ConsoleSessionManager()
+        session.connect(MockSwitchTransport(MockSwitchProfile.HUAWEI_VRP), baudRate = 9600, autoProbeBaud = false)
+
+        val textReplyMsg = JSONObject().put("role", "assistant").put("content", "我查了当前华为 S5735，GE0/0/1 是 Trunk 口（允许 VLAN 10,30），且设备上还没有 VLAN 20。确认要清理原 Trunk 并改成 Access VLAN 20 吗？")
+        val llm = ScriptedLlmClient(
+            ArrayDeque(
+                listOf(
+                    // Turn 1: recon then converse with user to confirm intent (no proposal yet!)
+                    toolResponse(
+                        "d1",
+                        "run_readonly_command",
+                        JSONObject().put("command", "display interface brief").put("purpose", "查接口现状")
+                    ),
+                    LlmAssistantResponse(
+                        content = textReplyMsg.getString("content"),
+                        toolCalls = emptyList(),
+                        rawMessageJson = textReplyMsg
+                    ),
+                    // Turn 2: user confirms -> generate CLI proposal card inside chat
+                    toolResponse(
+                        "d2",
+                        "propose_config_change",
+                        JSONObject()
+                            .put("target_interface", "GigabitEthernet0/0/1")
+                            .put("current_port_config", "port link-type trunk")
+                            .put("lldp_warning", "")
+                            .put(
+                                "commands",
+                                JSONArray(listOf("system-view", "vlan 20", "quit", "interface GigabitEthernet0/0/1", "undo port trunk allow-pass vlan all", "port link-type access", "port default vlan 20", "return"))
+                            )
+                            .put("rollback_commands", JSONArray(listOf("system-view", "interface GigabitEthernet0/0/1", "port link-type trunk", "return")))
+                            .put("rationale", "按用户确认的目的生成华为命令")
+                    )
+                )
+            )
+        )
+
+        val orchestrator = AiOrchestrator(session, llm, SnapshotRepository(snapFile))
+
+        // Turn 1: voice input -> appears ONLY in chat, AI discusses with user first
+        orchestrator.processUserInstruction("我想把 1/0/1 改一下", testConfig, fromVoice = true)
+        assertEquals(AiWorkflowPhase.Idle, orchestrator.phase.value)
+        assertTrue(orchestrator.chatMessages.value.any { it.text.contains("确认要清理原 Trunk") })
+        // Verify raw terminal was NOT polluted with spoken user text
+        assertTrue(session.terminalLines.value.none { it.text.contains("我想把 1/0/1 改一下") })
+
+        // Turn 2: user confirms in chat -> AI generates embedded CLI proposal card
+        orchestrator.processUserInstruction("确认，帮我生成命令", testConfig, fromVoice = true)
+        assertTrue(orchestrator.phase.value is AiWorkflowPhase.ProposingChange)
+        assertTrue(orchestrator.chatMessages.value.any { it.proposal != null })
+
+        session.disconnect()
+    }
 }

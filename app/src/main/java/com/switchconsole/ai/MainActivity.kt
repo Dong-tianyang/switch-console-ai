@@ -1,7 +1,6 @@
 package com.switchconsole.ai
 
 import android.Manifest
-import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -12,7 +11,6 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
-import android.speech.RecognizerIntent
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -33,8 +31,6 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -52,14 +48,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import com.switchconsole.ai.model.AiWorkflowPhase
 import com.switchconsole.ai.model.ConnectionState
 import com.switchconsole.ai.ui.MainViewModel
-import com.switchconsole.ai.ui.components.ChangeConfirmationDialog
 import com.switchconsole.ai.ui.components.ConnectionDialog
-import com.switchconsole.ai.ui.components.ExecutionCompletedDialog
-import com.switchconsole.ai.ui.components.ReadonlyResultDialog
-import com.switchconsole.ai.ui.components.SafetyBlockedDialog
 import com.switchconsole.ai.ui.screens.AuditLogScreen
 import com.switchconsole.ai.ui.screens.ConsoleScreen
 import com.switchconsole.ai.ui.screens.SettingsScreen
@@ -87,7 +78,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Android 15 (Xiaomi 15 / HyperOS 2) & modern Android Edge-to-Edge full-screen dark bars
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
@@ -97,7 +87,6 @@ class MainActivity : ComponentActivity() {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         }
-        // RECEIVER_EXPORTED guarantees reliable system USB attach/detach delivery on Android 14/15 (HyperOS/ColorOS/OneUI)
         ContextCompat.registerReceiver(
             this,
             usbEventReceiver,
@@ -161,6 +150,8 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
     val connectionState by viewModel.connectionState.collectAsState()
     val deviceContext by viewModel.deviceContext.collectAsState()
     val terminalLines by viewModel.terminalLines.collectAsState()
+    val chatMessages by viewModel.chatMessages.collectAsState()
+    val voiceRecording by viewModel.voiceRecording.collectAsState()
     val isInitializing by viewModel.isInitializing.collectAsState()
     val workflowPhase by viewModel.workflowPhase.collectAsState()
     val llmConfig by viewModel.llmConfig.collectAsState()
@@ -186,7 +177,7 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
     ) { granted ->
         hasAudioPermission = granted
         if (!granted) {
-            viewModel.showToast("未授予麦克风权限，无法使用语音识别，可使用「AI文字」或手动终端。")
+            viewModel.showToast("未授予麦克风权限，可点击左下角切换文字框输入。")
         }
     }
 
@@ -194,19 +185,6 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) viewModel.refreshDevices()
-    }
-
-    // Fallback system voice dialog for Chinese ROMs (Xiaomi HyperOS / Huawei HarmonyOS) without inline SpeechRecognizer
-    val fallbackVoiceLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { res ->
-        if (res.resultCode == Activity.RESULT_OK) {
-            val text = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                ?.firstOrNull()?.trim().orEmpty()
-            if (text.isNotBlank()) {
-                viewModel.submitNaturalLanguageInstruction(text)
-            }
-        }
     }
 
     LaunchedEffect(toastMsg) {
@@ -224,8 +202,8 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
                 NavigationBarItem(
                     selected = currentTab == 0,
                     onClick = { currentTab = 0 },
-                    icon = { Icon(Icons.Default.Terminal, contentDescription = "终端") },
-                    label = { Text("终端", fontSize = 11.sp) }
+                    icon = { Icon(Icons.Default.Terminal, contentDescription = "控制台") },
+                    label = { Text("控制台", fontSize = 11.sp) }
                 )
                 NavigationBarItem(
                     selected = currentTab == 1,
@@ -259,6 +237,8 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
                     connectionState = connectionState,
                     deviceContext = deviceContext,
                     terminalLines = terminalLines,
+                    chatMessages = chatMessages,
+                    voiceRecording = voiceRecording,
                     isInitializing = isInitializing,
                     workflowPhase = workflowPhase,
                     hasAudioPermission = hasAudioPermission,
@@ -288,17 +268,16 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
                     onSendTab = { viewModel.sendTab() },
                     onClearTerminal = { viewModel.clearTerminal() },
                     onTriggerLatestRollback = { viewModel.triggerLatestRollback() },
-                    onStartVoice = {
-                        viewModel.startVoiceListening { fallbackIntent ->
-                            runCatching {
-                                fallbackVoiceLauncher.launch(fallbackIntent)
-                            }.onFailure {
-                                viewModel.showToast("当前系统未安装内置语音引擎，请点击右下角「AI文字」并配合输入法语音输入。")
-                            }
-                        }
-                    },
-                    onStopVoice = { viewModel.stopVoiceListening() },
-                    onSubmitAiText = { viewModel.submitNaturalLanguageInstruction(it) }
+                    onStartWeChatVoice = { viewModel.startWeChatVoiceRecording() },
+                    onSetVoiceCancelHover = { viewModel.setVoiceCancelHover(it) },
+                    onFinishWeChatVoice = { viewModel.finishWeChatVoiceRecording() },
+                    onCancelWeChatVoice = { viewModel.cancelWeChatVoiceRecording() },
+                    onSubmitChatText = { viewModel.submitChatInstruction(it, fromVoice = false) },
+                    onConfirmProposal = { prop, cmds -> viewModel.confirmProposal(prop, cmds) },
+                    onCancelProposal = { id -> viewModel.cancelProposal(id) },
+                    onSaveConfig = { saveCmd, msgId -> viewModel.executeSave(saveCmd, msgId) },
+                    onNewChat = { viewModel.startNewChat() },
+                    onNavigateToSettings = { currentTab = 3 }
                 )
 
                 1 -> SnapshotsScreen(
@@ -334,7 +313,6 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
         }
     }
 
-    // ---- Modal Dialogs Driven by Workflow State ----
     if (showConnectionDialog) {
         ConnectionDialog(
             connectionState = connectionState,
@@ -348,65 +326,5 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
             onDisconnect = { viewModel.disconnect() },
             onDismiss = { showConnectionDialog = false }
         )
-    }
-
-    when (val phase = workflowPhase) {
-        is AiWorkflowPhase.ProposingChange -> {
-            ChangeConfirmationDialog(
-                proposal = phase.proposal,
-                reconSteps = phase.reconSteps,
-                onConfirm = { editedCommands ->
-                    viewModel.confirmProposal(phase.proposal, editedCommands)
-                },
-                onCancel = { viewModel.cancelProposal() }
-            )
-        }
-
-        is AiWorkflowPhase.ExecutionCompleted -> {
-            ExecutionCompletedDialog(
-                result = phase.result,
-                saveCommand = phase.saveCommand,
-                onSaveConfig = { viewModel.executeSave(phase.saveCommand) },
-                onSkipSave = { viewModel.dismissWorkflowDialog() },
-                onSpeak = { viewModel.speakText(it) }
-            )
-        }
-
-        is AiWorkflowPhase.ReadonlyResult -> {
-            ReadonlyResultDialog(
-                utterance = phase.utterance,
-                summary = phase.summary,
-                spokenSummary = phase.spokenSummary,
-                details = phase.details,
-                reconSteps = phase.reconSteps,
-                onSpeak = { viewModel.speakText(it) },
-                onDismiss = { viewModel.dismissWorkflowDialog() }
-            )
-        }
-
-        is AiWorkflowPhase.Blocked -> {
-            SafetyBlockedDialog(
-                title = phase.title,
-                reason = phase.reason,
-                blockedCommands = phase.blockedCommands,
-                onDismiss = { viewModel.dismissWorkflowDialog() }
-            )
-        }
-
-        is AiWorkflowPhase.Error -> {
-            AlertDialog(
-                onDismissRequest = { viewModel.dismissWorkflowDialog() },
-                containerColor = NocColors.Surface,
-                title = { Text("提示", color = NocColors.Amber) },
-                text = { Text(phase.message, color = NocColors.TextPrimary) },
-                confirmButton = {
-                    Button(onClick = { viewModel.dismissWorkflowDialog() }) {
-                        Text("确定")
-                    }
-                }
-            )
-        }
-
-        else -> Unit
     }
 }

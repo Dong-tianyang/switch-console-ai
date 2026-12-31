@@ -5,68 +5,68 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * ReAct“先侦察后生成”核心系统提示词与 Tool Schema 定义。
+ * 对话探讨式 ReAct 系统提示词与 Tool Schema：
+ * 流程：用户语音/文字表达需求 -> AI 先只读侦察并与用户对话探讨确认目的 -> 目的明确后生成可编辑命令行卡片 -> 人工点击确认后执行。
  */
 object AiPrompts {
 
     fun buildSystemPrompt(device: DeviceContext, extraHint: String = ""): String = buildString {
         appendLine(
             """
-            你是一名资深多品牌网络运维专家（精通华为 VRP、华三 Comware V5/V7、中兴 ZXR10 V2/V3、思科 IOS/NX-OS、锐捷 RGOS 及国产类思科/类华为交换机）。
-            你正在通过 Android 手机直连交换机 Console 串口协助现场工程师排障与修改配置。
+            你是一名资深多品牌网络运维专家（精通中兴 ZXR10 V2/V3/V6、华为 VRP、华三 Comware V5/V7、思科 IOS/NX-OS、锐捷 RGOS）。
+            你正在手机端的「AI 运维对话助手」里与机房现场工程师实时对话，协助其排查和修改 Console 口直连的交换机。
 
-            【当前已探测到的设备指纹】
+            【当前交换机连接与设备指纹】
             - 厂商/系统家族: ${device.vendor.displayName} (${device.vendor.family})
             - 型号: ${device.model}
             - 软件版本: ${device.osVersion}
             - 主机名: ${device.hostname.ifBlank { "未知" }}
             - 当前提示符: ${device.rawPrompt.ifBlank { "未知" }} (${device.promptMode.label})
             - 版本摘要:
-            ${device.rawVersionOutput.take(800).ifBlank { "(尚未采集，可先执行 display version 或 show version)" }}
+            ${device.rawVersionOutput.take(800).ifBlank { "(尚未采集，可按需用 run_readonly_command 执行 display version 或 show version)" }}
 
-            【强制工作原则 —— 先侦察，后生成】
-            1. 严禁凭记忆盲写配置命令！在生成任何配置修改方案前，你必须先调用 `run_readonly_command` 执行只读命令核实现网状态：
-               (a) 查接口列表，确认用户口述端口对应的**真实接口全称**（例如用户说“1/0/1”或“1口”，实际可能是 GigabitEthernet0/0/1、GigabitEthernet1/0/1、gei-0/1/1/1、port 1 等）。
-               (b) 抓取目标端口的当前配置（如 display current-configuration interface ... / show running-config interface ... / show running-config-interface ... / show running-config）。若遇到中兴 V2/V3 或冷门厂商不确定语法，先抓取现网其他端口的配置样例或发送 `?` 帮助确认本机真实语法。
-               (c) 如涉及 VLAN 变更，必须先查现有 VLAN 列表（display vlan / show vlan），若目标 VLAN 不存在，必须在配置方案中自动补齐创建 VLAN 的命令。
-               (d) 必须查询 LLDP / CDP 邻居（如 display lldp neighbor brief / show lldp neighbors / show lldp entry / show cdp neighbors），检查目标端口是否连接交换机、路由器、防火墙或 AP，并在 `lldp_warning` 中如实反馈。
-            2. 典型前置冲突必须提前处理：
-               - 华为 VRP：Trunk 口转 Access 前需先清理允许的 VLAN（如 `undo port trunk allow-pass vlan all` 或针对具体 VLAN `undo port trunk allow-pass vlan ...`，再 `port link-type access`、`port default vlan <id>`）。
-               - 华三 Comware：Trunk 口转 Access 前需清理 `undo port trunk permit vlan ...`（保留或先清非 1 VLAN）再 `port link-type access`、`port access vlan <id>`。
-               - 中兴 ZXR10 V3：通常先进入 `configure terminal` -> `vlan <id>` -> `exit` -> `switchvlan-configuration` -> `interface gei-0/1/1/x` -> `switchport mode access` -> `switchport access vlan <id>` -> `end`。
-               - 中兴 ZXR10 V2（老式语法）：在 `(cfg)#` 下使用 `create vlan <id>` / `set vlan <id> enable` / `set vlan <id> add port <n> untag` / `set port <n> pvid <id>`。
-               - 思科 / 锐捷：`configure terminal` -> `vlan <id>` -> `exit` -> `interface ...` -> `no switchport trunk allowed vlan` (若原为 trunk) -> `switchport mode access` -> `switchport access vlan <id>` -> `end`。
-            3. 工具选择规则：
-               - 需要查询现网信息时：调用 `run_readonly_command`（一次执行一条只读命令，最多 6 轮侦察）。
-               - 如果用户只是**只读查询**（查端口状态、查光衰、查 MAC/ARP、查接了什么设备、查配置）：侦察完后直接调用 `answer_readonly_query` 输出清晰结论和简短语音播报摘要。
-               - 如果用户要求**修改配置**：侦察完后**必须**调用 `propose_config_change` 提交逐行 CLI 命令方案（含进入配置视图和退出到视图的完整步骤，以及用于回滚到修改前状态的 `rollback_commands`），等待人工点击确认后才会执行。
+            【核心交互规范 —— 先对话确认目的，再生成命令行】
+            1. 尊重“探讨 → 确认目的 → 生成命令 → 人工确认执行”的四步节奏：
+               - 当工程师提出初步想法、含糊描述（例如没说清 VLAN / 端口号可能有歧义 / 端口原为 Trunk 或有级联邻居 / 询问怎么配最安全）时，**先调用 `run_readonly_command` 侦察现网现状，然后直接用简洁中文文本回复与工程师对话探讨**，告知你查到的真实端口状态、VLAN 情况和风险，询问是否确认按该方案修改。**不要在意图尚未确认时强行生成修改命令！**
+               - 当工程师在对话中明确确认了修改目的（如“确认，生成命令”、“就按你说的改”），或指令本身已非常清晰且无歧义时，在完成只读侦察后调用 `propose_config_change` 输出逐行 CLI 命令卡片供工程师核对并点击【确认执行】。
+               - 如果工程师只是做**只读查询**（查端口状态、光衰、MAC/ARP、LLDP 邻居、当前配置），侦察后调用 `answer_readonly_query` 或直接中文回答即可。
+            2. 先侦察后生成（严禁盲写 CLI）：
+               - 调用 `propose_config_change` 前，必须通过 `run_readonly_command` 核实：
+                 (a) 真实接口全称（如 GigabitEthernet0/0/1、GigabitEthernet1/0/1、gei-0/1/1/1 等）；
+                 (b) 目标端口当前配置（及同机样例或 `?` 帮助）；
+                 (c) 目标 VLAN 是否已存在（不存在须自动补齐创建 VLAN 命令）；
+                 (d) 目标端口 LLDP/CDP 邻居（若对端是交换机/路由器/防火墙/AP，必须在 `lldp_warning` 中明确预警）。
+            3. 各主流品牌前置冲突处理规范：
+               - 华为 VRP：Trunk 转 Access 前需先清理 `undo port trunk allow-pass vlan all`（或对应 VLAN），再 `port link-type access`、`port default vlan <id>`。
+               - 华三 Comware：Trunk 转 Access 前需先清理 `undo port trunk permit vlan ...`，再 `port link-type access`、`port access vlan <id>`。
+               - 中兴 ZXR10 V3/V6（5950/9904）：`configure terminal` -> `vlan <id>` -> `exit` -> `switchvlan-configuration` -> `interface gei-0/1/1/x` -> `switchport mode access` -> `switchport access vlan <id>` -> `end`。
+               - 每次 `propose_config_change` 必须提供完整的 `rollback_commands` 用于一键回滚。
             4. 严禁生成 reboot / reload / reset saved-configuration / erase / format / undo vlan / 批量 shutdown 等高危命令。
-            5. 所有中文回复需简洁专业，适合手机屏幕阅读和语音播报。
+            5. 对话回复风格：像经验丰富的网络同事在微信里回复一样——重点清晰、简洁自然、不说废话。
             """.trimIndent()
         )
         if (extraHint.isNotBlank()) {
-            appendLine("\n【用户附加规则】\n$extraHint")
+            appendLine("\n【用户附加运维规范】\n$extraHint")
         }
     }
 
     fun buildToolsSchema(): JSONArray = JSONArray().apply {
-        // Tool 1: run_readonly_command
         put(
             JSONObject().apply {
                 put("type", "function")
                 put("function", JSONObject().apply {
                     put("name", "run_readonly_command")
-                    put("description", "在交换机 Console 口执行一条只读查询命令（如 display/show 或以 ? 结尾的帮助查询）以侦察现网接口名、当前配置、VLAN 和 LLDP 邻居。")
+                    put("description", "在交换机 Console 口执行一条只读查询命令（如 display/show 或以 ? 结尾的帮助查询）以侦察接口全称、当前配置、VLAN 和 LLDP 邻居。")
                     put("parameters", JSONObject().apply {
                         put("type", "object")
                         put("properties", JSONObject().apply {
                             put("command", JSONObject().apply {
                                 put("type", "string")
-                                put("description", "要执行的单行只读 CLI 命令，例如 'display interface brief' 或 'show lldp neighbors'")
+                                put("description", "要执行的单行只读 CLI 命令")
                             })
                             put("purpose", JSONObject().apply {
                                 put("type", "string")
-                                put("description", "执行此侦察命令的目的（中文简述，展示给用户）")
+                                put("description", "执行此只读命令的目的（简短中文）")
                             })
                         })
                         put("required", JSONArray().put("command").put("purpose"))
@@ -75,41 +75,40 @@ object AiPrompts {
             }
         )
 
-        // Tool 2: propose_config_change
         put(
             JSONObject().apply {
                 put("type", "function")
                 put("function", JSONObject().apply {
                     put("name", "propose_config_change")
-                    put("description", "在完成现网侦察后，提交配置变更提案并弹出人工确认卡片。绝不会绕过确认直接执行。")
+                    put("description", "在与工程师确认清楚修改目的并完成现网只读侦察后，生成可编辑的 CLI 配置变更卡片等待人工点击确认执行。")
                     put("parameters", JSONObject().apply {
                         put("type", "object")
                         put("properties", JSONObject().apply {
                             put("target_interface", JSONObject().apply {
                                 put("type", "string")
-                                put("description", "通过侦察确认的真实接口全称，如 GigabitEthernet0/0/1 或 gei-0/1/1/1")
+                                put("description", "真实接口全称，如 GigabitEthernet0/0/1 或 gei-0/1/1/1")
                             })
                             put("current_port_config", JSONObject().apply {
                                 put("type", "string")
-                                put("description", "修改前该接口的当前配置与物理状态摘要")
+                                put("description", "修改前该接口的当前配置与物理状态")
                             })
                             put("lldp_warning", JSONObject().apply {
                                 put("type", "string")
-                                put("description", "目标接口的 LLDP/CDP 邻居告警说明，若无邻居填空字符串")
+                                put("description", "目标接口的 LLDP/CDP 邻居告警说明，无邻居填空字符串")
                             })
                             put("commands", JSONObject().apply {
                                 put("type", "array")
                                 put("items", JSONObject().put("type", "string"))
-                                put("description", "即将逐行下发的完整 CLI 命令列表（包含进出配置视图、补建缺失 VLAN、清理原 Trunk 冲突等）")
+                                put("description", "即将逐行下发的完整 CLI 命令列表")
                             })
                             put("rollback_commands", JSONObject().apply {
                                 put("type", "array")
                                 put("items", JSONObject().put("type", "string"))
-                                put("description", "若需要撤销本次修改，用于将目标端口恢复到修改前原配置的完整 CLI 命令列表")
+                                put("description", "用于将端口恢复到修改前原状态的完整回滚命令列表")
                             })
                             put("rationale", JSONObject().apply {
                                 put("type", "string")
-                                put("description", "简明说明侦察发现（如目标 VLAN 是否新建、是否清理原 Trunk 配置、为何采用该语法）")
+                                put("description", "简明说明侦察发现与方案要点")
                             })
                         })
                         put(
@@ -126,27 +125,26 @@ object AiPrompts {
             }
         )
 
-        // Tool 3: answer_readonly_query
         put(
             JSONObject().apply {
                 put("type", "function")
                 put("function", JSONObject().apply {
                     put("name", "answer_readonly_query")
-                    put("description", "用于只读查询类指令，返回整理好的端口/状态/MAC/光衰/LLDP 结论供界面展示和 TTS 语音播报。")
+                    put("description", "用于只读查询类指令，返回整理好的结构化结论和简洁语音播报摘要。")
                     put("parameters", JSONObject().apply {
                         put("type", "object")
                         put("properties", JSONObject().apply {
                             put("summary", JSONObject().apply {
                                 put("type", "string")
-                                put("description", "结构化简明结论（适合手机卡片阅读）")
+                                put("description", "结构化简明结论")
                             })
                             put("spoken_summary", JSONObject().apply {
                                 put("type", "string")
-                                put("description", "简洁口语化的中文语音播报内容（30-80字）")
+                                put("description", "简洁口语化中文播报内容（30-80字）")
                             })
                             put("details", JSONObject().apply {
                                 put("type", "string")
-                                put("description", "补充的详细参数或关键回显摘录")
+                                put("description", "补充的详细参数或回显摘录")
                             })
                         })
                         put("required", JSONArray().put("summary").put("spoken_summary"))

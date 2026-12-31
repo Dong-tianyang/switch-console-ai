@@ -178,33 +178,57 @@ class ConsoleSessionManager(
                 return
             }
 
-            if (prompt.mode == PromptMode.LOGIN || prompt.mode == PromptMode.PASSWORD) {
+            if (prompt.mode == PromptMode.MORE_PAGER) {
+                // Exit stuck ---- More ---- pager safely without dumping hundreds of lines
+                activeTransport?.write("q".toByteArray(Charsets.US_ASCII))
+                delay(200)
+                probeResp = executeCommandInternal("", timeoutMs = 1500L, autoHandlePager = false, echoToTerminal = false)
+            }
+
+            val activePrompt = probeResp.detectedPrompt ?: prompt
+
+            if (activePrompt.mode == PromptMode.LOGIN || activePrompt.mode == PromptMode.PASSWORD) {
                 _deviceContext.update {
                     it.copy(
-                        promptMode = prompt.mode,
-                        rawPrompt = prompt.rawPrompt,
+                        promptMode = activePrompt.mode,
+                        rawPrompt = activePrompt.rawPrompt,
                         detectedBaudRate = activeBaud
                     )
                 }
-                appendLine("设备处于登录状态 (${prompt.rawPrompt})，请在下方终端手动输入账号/密码后点击「重新探测」。", TerminalLineType.WARNING)
+                appendLine("设备处于登录状态 (${activePrompt.rawPrompt})，请在「串口终端」手动输入账号/密码后点击重新探测。", TerminalLineType.WARNING)
                 return
             }
 
-            val guessedVendor = VendorAdapter.guessVendorFromPrompt(prompt.rawPrompt)
-            var pagingDisabled = false
-
-            // Step 2: Disable pagination
-            for (pagingCmd in VendorAdapter.pagingDisableCommands(guessedVendor)) {
-                val r = executeCommandInternal(pagingCmd, timeoutMs = 2000L, autoHandlePager = false, echoToTerminal = true)
-                if (r.cliError == null) {
-                    pagingDisabled = true
-                    break
+            val guessedVendor = VendorAdapter.guessVendorFromPrompt(activePrompt.rawPrompt)
+            // Immediately reflect guessed vendor & hostname so UI never shows "未识别设备 (HUAWEI)"
+            if (guessedVendor != SwitchVendor.UNKNOWN) {
+                _deviceContext.update {
+                    it.copy(
+                        vendor = guessedVendor,
+                        hostname = activePrompt.hostname.ifBlank { it.hostname },
+                        promptMode = activePrompt.mode,
+                        rawPrompt = activePrompt.rawPrompt,
+                        detectedBaudRate = activeBaud
+                    )
                 }
             }
 
-            // Step 3: Collect version info
+            var pagingDisabled = false
+
+            // Step 2: Disable pagination (Huawei/H3C screen-length 0 temporary works in user-view; still try safely)
+            if (activePrompt.mode != PromptMode.CONFIG || (guessedVendor != SwitchVendor.HUAWEI && guessedVendor != SwitchVendor.H3C)) {
+                for (pagingCmd in VendorAdapter.pagingDisableCommands(guessedVendor)) {
+                    val r = executeCommandInternal(pagingCmd, timeoutMs = 2000L, autoHandlePager = false, echoToTerminal = true)
+                    if (r.cliError == null) {
+                        pagingDisabled = true
+                        break
+                    }
+                }
+            }
+
+            // Step 3: Collect version info (works in both user-view and system-view on Huawei/H3C)
             var versionOutput = ""
-            var latestPrompt = prompt
+            var latestPrompt = activePrompt
             for (verCmd in VendorAdapter.versionCommands(guessedVendor)) {
                 val r = executeCommandInternal(verCmd, timeoutMs = 5000L, autoHandlePager = true, echoToTerminal = true)
                 latestPrompt = r.detectedPrompt ?: latestPrompt

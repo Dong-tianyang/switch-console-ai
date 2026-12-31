@@ -20,7 +20,10 @@ class SettingsRepository(context: Context) {
         ttsEnabled = prefs.getBoolean("tts_enabled", true),
         autoProbeBaudRate = prefs.getBoolean("auto_probe_baud", true),
         defaultBaudRate = prefs.getInt("default_baud", 9600),
-        extraSystemHint = prefs.getString("extra_system_hint", "") ?: ""
+        extraSystemHint = prefs.getString("extra_system_hint", "") ?: "",
+        asrBaseUrl = prefs.getString("asr_base_url", "https://api.siliconflow.cn/v1") ?: "https://api.siliconflow.cn/v1",
+        asrApiKey = prefs.getString("asr_api_key", "") ?: "",
+        asrModel = prefs.getString("asr_model", "FunAudioLLM/SenseVoiceSmall") ?: "FunAudioLLM/SenseVoiceSmall"
     )
 
     fun save(newConfig: LlmConfig) {
@@ -33,6 +36,9 @@ class SettingsRepository(context: Context) {
             .putBoolean("auto_probe_baud", newConfig.autoProbeBaudRate)
             .putInt("default_baud", newConfig.defaultBaudRate)
             .putString("extra_system_hint", newConfig.extraSystemHint.trim())
+            .putString("asr_base_url", newConfig.asrBaseUrl.trim())
+            .putString("asr_api_key", newConfig.asrApiKey.trim())
+            .putString("asr_model", newConfig.asrModel.trim())
             .apply()
         _config.value = newConfig
     }

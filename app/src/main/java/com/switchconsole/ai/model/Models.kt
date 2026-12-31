@@ -93,10 +93,17 @@ data class LlmConfig(
     val ttsEnabled: Boolean = true,
     val autoProbeBaudRate: Boolean = true,
     val defaultBaudRate: Int = 9600,
-    val extraSystemHint: String = ""
+    val extraSystemHint: String = "",
+    // Optional cloud ASR (OpenAI /audio/transcriptions compatible, e.g. SiliconFlow SenseVoiceSmall)
+    val asrBaseUrl: String = "https://api.siliconflow.cn/v1",
+    val asrApiKey: String = "",
+    val asrModel: String = "FunAudioLLM/SenseVoiceSmall"
 ) {
     val isConfigured: Boolean
         get() = baseUrl.isNotBlank() && apiKey.isNotBlank() && model.isNotBlank()
+
+    val isCloudAsrConfigured: Boolean
+        get() = asrBaseUrl.isNotBlank() && asrApiKey.isNotBlank() && asrModel.isNotBlank()
 
     companion object {
         const val DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1"
@@ -104,8 +111,47 @@ data class LlmConfig(
             LlmPreset("deepseek-chat (推荐)", DEEPSEEK_BASE_URL, "deepseek-chat"),
             LlmPreset("deepseek-reasoner (深度推理)", DEEPSEEK_BASE_URL, "deepseek-reasoner")
         )
+        val ASR_PRESETS = listOf(
+            LlmPreset("硅基流动 SenseVoice (中文推荐)", "https://api.siliconflow.cn/v1", "FunAudioLLM/SenseVoiceSmall"),
+            LlmPreset("OpenAI Whisper", "https://api.openai.com/v1", "whisper-1")
+        )
     }
 }
+
+enum class ChatRole {
+    USER, ASSISTANT, SYSTEM
+}
+
+enum class ProposalCardStatus {
+    PENDING, EXECUTING, EXECUTED, CANCELLED
+}
+
+data class ChatMessage(
+    val id: String = UUID.randomUUID().toString(),
+    val timestampMs: Long = System.currentTimeMillis(),
+    val role: ChatRole,
+    val text: String,
+    val fromVoice: Boolean = false,
+    val reconSteps: List<ReconTraceStep> = emptyList(),
+    val proposal: ChangeProposal? = null,
+    val proposalStatus: ProposalCardStatus = ProposalCardStatus.PENDING,
+    val executionResult: ExecutionResult? = null,
+    val saveCommand: String? = null,
+    val isSaved: Boolean = false,
+    val isError: Boolean = false,
+    val isBlocked: Boolean = false,
+    val blockedCommands: List<String> = emptyList(),
+    val suggestKeyboardVoice: Boolean = false
+)
+
+data class VoiceRecordingState(
+    val active: Boolean = false,
+    val transcribing: Boolean = false,
+    val cancelHover: Boolean = false,
+    val amplitude: Float = 0.1f,
+    val elapsedMs: Long = 0L,
+    val partialText: String = ""
+)
 
 enum class LldpRiskLevel(val label: String) {
     NONE("无级联风险"),

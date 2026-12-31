@@ -3,11 +3,15 @@ package com.switchconsole.ai.ai
 import com.switchconsole.ai.model.AiWorkflowPhase
 import com.switchconsole.ai.model.AuditCategory
 import com.switchconsole.ai.model.ChangeProposal
+import com.switchconsole.ai.model.ChatMessage
+import com.switchconsole.ai.model.ChatRole
+import com.switchconsole.ai.model.ConnectionState
 import com.switchconsole.ai.model.ExecutionResult
 import com.switchconsole.ai.model.LldpAnalysis
 import com.switchconsole.ai.model.LldpRiskLevel
 import com.switchconsole.ai.model.LlmConfig
 import com.switchconsole.ai.model.PortSnapshot
+import com.switchconsole.ai.model.ProposalCardStatus
 import com.switchconsole.ai.model.ReconTraceStep
 import com.switchconsole.ai.model.TerminalLineType
 import com.switchconsole.ai.safety.SafetyGuard
@@ -18,15 +22,16 @@ import com.switchconsole.ai.storage.SnapshotRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * ReAct “先侦察后生成”核心调度引擎：
- * 1. 语音/文本意图入口 -> 高危意图硬拦截 + 语音回滚识别
- * 2. 多轮只读侦察（run_readonly_command 受白名单约束）
- * 3. 只读查询直接返回 + TTS 播报；配置修改生成确认卡片
- * 4. 确认执行：写前自动快照 -> 逐行下发 -> 报错即刻中止 + 自动交回 AI 纠错再确认 -> 成功后自动核验 + 提示保存
+ * 多轮对话式 ReAct 调度引擎：
+ * 1. 用户语音/文字只进入「AI 对话区」，绝不直接污染交换机串口终端
+ * 2. 支持多轮对话探讨：AI 可先做只读侦察并用中文汇报现状与确认目的
+ * 3. 确认目的后在对话流中生成【CLI 变更确认卡片】，人工核对/微调并点击确认后才逐行下发
+ * 4. 下发报错立即中止并自动交回 AI 纠错再出确认卡片；成功自动核验并附一键保存按钮
  */
 class AiOrchestrator(
     private val sessionManager: ConsoleSessionManager,
@@ -37,7 +42,18 @@ class AiOrchestrator(
     private val _phase = MutableStateFlow<AiWorkflowPhase>(AiWorkflowPhase.Idle)
     val phase: StateFlow<AiWorkflowPhase> = _phase.asStateFlow()
 
+    private val _chatMessages = MutableStateFlow<List<ChatMessage>>(
+        listOf(
+            ChatMessage(
+                role = ChatRole.ASSISTANT,
+                text = "你好！我是你的交换机运维 AI 助手。\n你可以按住下方按钮语音告诉我你想查什么或改什么——我会先和你确认现状与意图，再生成命令行让你审核确认，绝不会擅自下发配置。"
+            )
+        )
+    )
+    val chatMessages: StateFlow<List<ChatMessage>> = _chatMessages.asStateFlow()
+
     private var activeConversation: JSONArray = JSONArray()
+    private var conversationInitialized = false
     private var collectedLldpOutputs = StringBuilder()
     private var lastReconSteps = mutableListOf<ReconTraceStep>()
 
@@ -45,16 +61,42 @@ class AiOrchestrator(
         _phase.value = AiWorkflowPhase.Idle
     }
 
+    fun startNewConversation() {
+        activeConversation = JSONArray()
+        conversationInitialized = false
+        collectedLldpOutputs.clear()
+        lastReconSteps.clear()
+        _phase.value = AiWorkflowPhase.Idle
+        _chatMessages.value = listOf(
+            ChatMessage(
+                role = ChatRole.ASSISTANT,
+                text = "已开启新对话。请说出或输入你的需求，我会先结合当前交换机状态与你确认方案。"
+            )
+        )
+    }
+
+    fun appendAssistantHint(text: String, isError: Boolean = false, suggestKeyboardVoice: Boolean = false) {
+        appendChat(
+            ChatMessage(
+                role = ChatRole.ASSISTANT,
+                text = text,
+                isError = isError,
+                suggestKeyboardVoice = suggestKeyboardVoice
+            )
+        )
+    }
+
     fun setListeningState(partialText: String, rmsDb: Float) {
         _phase.value = AiWorkflowPhase.Listening(partialText = partialText, rmsDb = rmsDb)
     }
 
     /**
-     * 处理一条自然语言指令（语音识别结果或手动输入的自然语言）。
+     * 发送一条自然语言对话消息（来自语音转文字或手动输入），保留多轮上下文进行探讨与确认。
      */
     suspend fun processUserInstruction(
         utterance: String,
         llmConfig: LlmConfig,
+        fromVoice: Boolean = false,
         onSpeak: (String) -> Unit = {}
     ) {
         val text = utterance.trim()
@@ -65,21 +107,24 @@ class AiOrchestrator(
 
         val device = sessionManager.deviceContext.value
         val deviceName = device.hostname.ifBlank { device.model }
-        sessionManager.appendLine("语音指令: $text", TerminalLineType.AI)
+
+        // User bubble appears ONLY in AI Chat — NEVER dumped into the switch CLI terminal!
+        appendChat(ChatMessage(role = ChatRole.USER, text = text, fromVoice = fromVoice))
+
         auditLogger?.log(
             deviceName = deviceName,
             vendor = device.vendor.displayName,
             category = AuditCategory.VOICE_INPUT,
-            summary = "收到指令: $text"
+            summary = "对话输入: $text"
         )
 
-        // 1. Check rollback trigger by voice ("撤销" / "回滚")
+        // 1. Voice/text rollback trigger
         if (isRollbackIntent(text)) {
             triggerLatestSnapshotRollback(text)
             return
         }
 
-        // 2. Hardcoded voice safety pre-check (cannot be bypassed by LLM)
+        // 2. Hardcoded voice safety pre-check
         val intentSafety = SafetyGuard.checkVoiceIntent(text)
         if (!intentSafety.allowed) {
             auditLogger?.log(
@@ -89,7 +134,14 @@ class AiOrchestrator(
                 summary = intentSafety.reason,
                 detail = text
             )
-            sessionManager.appendLine("【安全拦截】${intentSafety.reason}", TerminalLineType.ERROR)
+            appendChat(
+                ChatMessage(
+                    role = ChatRole.ASSISTANT,
+                    text = "🛡 ${intentSafety.reason}\n如需执行高危操作，请切到「串口终端」手动输入。",
+                    isBlocked = true,
+                    blockedCommands = intentSafety.blockedCommands
+                )
+            )
             _phase.value = AiWorkflowPhase.Blocked(
                 title = "高危操作已拦截",
                 reason = intentSafety.reason,
@@ -100,34 +152,34 @@ class AiOrchestrator(
         }
 
         if (!llmConfig.isConfigured) {
-            _phase.value = AiWorkflowPhase.Error(
-                "尚未配置大模型 API Key。请前往「设置」填写 OpenAI 兼容接口地址与 Key；弱网/无网时可直接使用下方串口终端手动输入命令。"
-            )
+            val msg = "尚未配置 DeepSeek API Key，请前往底部「设置」填入 API Key；弱网/无网时可切到「串口终端」手动敲命令。"
+            appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = msg, isError = true))
+            _phase.value = AiWorkflowPhase.Error(msg)
             return
         }
 
-        // 3. Start ReAct Recon Loop
-        collectedLldpOutputs.clear()
-        lastReconSteps.clear()
-        activeConversation = JSONArray().apply {
-            put(
-                JSONObject()
-                    .put("role", "system")
-                    .put("content", AiPrompts.buildSystemPrompt(device, llmConfig.extraSystemHint))
-            )
-            put(
-                JSONObject()
-                    .put("role", "user")
-                    .put("content", "工程师语音指令：$text\n请严格遵循“先侦察后生成”原则，使用工具完成查询或生成变更提案。")
-            )
+        // 3. Initialize or refresh system prompt with latest device fingerprint while preserving multi-turn history
+        val freshSystemPrompt = AiPrompts.buildSystemPrompt(device, llmConfig.extraSystemHint)
+        if (!conversationInitialized || activeConversation.length() == 0) {
+            activeConversation = JSONArray().apply {
+                put(JSONObject().put("role", "system").put("content", freshSystemPrompt))
+            }
+            conversationInitialized = true
+        } else {
+            // Update index 0 system prompt with latest live device fingerprint
+            activeConversation.put(0, JSONObject().put("role", "system").put("content", freshSystemPrompt))
         }
 
+        activeConversation.put(
+            JSONObject()
+                .put("role", "user")
+                .put("content", text)
+        )
+
+        lastReconSteps.clear()
         runReActLoop(utterance = text, llmConfig = llmConfig, onSpeak = onSpeak, isCorrection = false, previousError = null)
     }
 
-    /**
-     * 触发指定快照（或最近一次快照）的回滚确认卡片。
-     */
     fun triggerSnapshotRollback(snapshot: PortSnapshot, triggerReason: String = "一键回滚端口配置") {
         val device = sessionManager.deviceContext.value
         val proposal = ChangeProposal(
@@ -148,16 +200,26 @@ class AiOrchestrator(
             summary = "触发端口 ${snapshot.interfaceName} 回滚确认",
             detail = snapshot.rollbackCommands.joinToString("\n")
         )
+        appendChat(
+            ChatMessage(
+                role = ChatRole.ASSISTANT,
+                text = "已调取 ${snapshot.interfaceName} 的修改前配置快照，请核对回滚命令后点击【确认执行】：",
+                proposal = proposal,
+                proposalStatus = ProposalCardStatus.PENDING
+            )
+        )
         _phase.value = AiWorkflowPhase.ProposingChange(proposal = proposal)
     }
 
     private fun triggerLatestSnapshotRollback(utterance: String) {
         val latest = snapshotRepository.latestSnapshot()
         if (latest == null) {
-            _phase.value = AiWorkflowPhase.Error("本地暂无可回滚的端口配置快照。")
+            val msg = "本地暂无可回滚的端口配置快照。"
+            appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = msg))
+            _phase.value = AiWorkflowPhase.Error(msg)
             return
         }
-        triggerSnapshotRollback(latest, triggerReason = "语音回滚：$utterance")
+        triggerSnapshotRollback(latest, triggerReason = "回滚：$utterance")
     }
 
     private fun isRollbackIntent(text: String): Boolean {
@@ -179,14 +241,14 @@ class AiOrchestrator(
         for (turn in 1..maxTurns) {
             _phase.value = AiWorkflowPhase.ReconRunning(
                 utterance = utterance,
-                statusText = if (isCorrection) "AI 正在分析报错并生成修正方案..." else "AI 正在思考与侦察现网（第 $turn 轮）...",
+                statusText = if (isCorrection) "AI 正在分析报错并生成修正方案..." else "DeepSeek 正在思考与侦察（第 $turn 轮）...",
                 steps = lastReconSteps.toList()
             )
 
             val respResult = llmClient.chatWithTools(llmConfig, activeConversation, tools)
             if (respResult.isFailure) {
                 val errMsg = respResult.exceptionOrNull()?.message ?: "AI 调用失败"
-                sessionManager.appendLine("AI 调用失败: $errMsg", TerminalLineType.ERROR)
+                appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = "调用 DeepSeek 失败：$errMsg", isError = true))
                 _phase.value = AiWorkflowPhase.Error(errMsg)
                 return
             }
@@ -195,20 +257,20 @@ class AiOrchestrator(
             activeConversation.put(assistantResp.rawMessageJson)
 
             if (assistantResp.toolCalls.isEmpty()) {
-                // Model responded with plain text -> show as readonly result
-                val summary = assistantResp.content.ifBlank { "AI 未返回可执行方案。" }
-                _phase.value = AiWorkflowPhase.ReadonlyResult(
-                    utterance = utterance,
-                    summary = summary,
-                    spokenSummary = summary.take(90),
-                    details = "",
-                    reconSteps = lastReconSteps.toList()
+                // Conversational reply (discussion / clarification / intent confirmation)!
+                val replyText = assistantResp.content.ifBlank { "好的，请告诉我更多细节，或者确认是否需要我生成命令行。" }
+                appendChat(
+                    ChatMessage(
+                        role = ChatRole.ASSISTANT,
+                        text = replyText,
+                        reconSteps = lastReconSteps.toList()
+                    )
                 )
-                onSpeak(summary.take(90))
+                _phase.value = AiWorkflowPhase.Idle
+                onSpeak(replyText.take(80))
                 return
             }
 
-            // Process tool calls sequentially
             for (call in assistantResp.toolCalls) {
                 when (call.name) {
                     "run_readonly_command" -> {
@@ -227,10 +289,13 @@ class AiOrchestrator(
                                 summary = "拦截 AI 非只读侦察命令: $cmd",
                                 detail = safety.reason
                             )
+                        } else if (sessionManager.connectionState.value !is ConnectionState.Connected) {
+                            toolOutput = "SWITCH NOT CONNECTED: 请先连接交换机 Console 口后再采集现网状态。"
+                            lastReconSteps.add(ReconTraceStep(cmd, toolOutput, isError = true))
                         } else {
                             _phase.value = AiWorkflowPhase.ReconRunning(
                                 utterance = utterance,
-                                statusText = "侦察中：$purpose ($cmd)",
+                                statusText = "只读侦察：$purpose ($cmd)",
                                 steps = lastReconSteps.toList()
                             )
                             val cmdResp = sessionManager.executeCommand(cmd, timeoutMs = 5000L, autoHandlePager = true)
@@ -266,12 +331,20 @@ class AiOrchestrator(
                         val summary = call.argumentsJson.optString("summary", "查询完成")
                         val spoken = call.argumentsJson.optString("spoken_summary", summary.take(80))
                         val details = call.argumentsJson.optString("details", "")
+                        val fullText = if (details.isNotBlank()) "$summary\n\n$details" else summary
                         auditLogger?.log(
                             deviceName = deviceName,
                             vendor = device.vendor.displayName,
                             category = AuditCategory.AI_RECON,
                             summary = "只读查询结论: ${summary.take(120)}",
-                            detail = "$summary\n$details"
+                            detail = fullText
+                        )
+                        appendChat(
+                            ChatMessage(
+                                role = ChatRole.ASSISTANT,
+                                text = fullText,
+                                reconSteps = lastReconSteps.toList()
+                            )
                         )
                         _phase.value = AiWorkflowPhase.ReadonlyResult(
                             utterance = utterance,
@@ -292,7 +365,6 @@ class AiOrchestrator(
                         val commands = jsonArrayToStrings(call.argumentsJson.optJSONArray("commands"))
                         val rollback = jsonArrayToStrings(call.argumentsJson.optJSONArray("rollback_commands"))
 
-                        // Mandatory hardcoded high-risk blacklist validation
                         val cfgSafety = SafetyGuard.validateConfigCommands(commands)
                         if (!cfgSafety.allowed) {
                             auditLogger?.log(
@@ -302,12 +374,20 @@ class AiOrchestrator(
                                 summary = "拦截 AI 生成的高危配置命令",
                                 detail = "${cfgSafety.reason}\n命令:\n${commands.joinToString("\n")}"
                             )
+                            appendChat(
+                                ChatMessage(
+                                    role = ChatRole.ASSISTANT,
+                                    text = "🛡 已拦截高危配置方案：${cfgSafety.reason}",
+                                    isBlocked = true,
+                                    blockedCommands = cfgSafety.blockedCommands
+                                )
+                            )
                             _phase.value = AiWorkflowPhase.Blocked(
                                 title = "高危配置命令已拦截",
                                 reason = cfgSafety.reason,
                                 blockedCommands = cfgSafety.blockedCommands
                             )
-                            onSpeak("AI 生成的方案包含高危命令，已被本地安全策略拦截。")
+                            onSpeak("AI 生成的方案包含高危命令，已被安全规则拦截。")
                             return
                         }
 
@@ -338,14 +418,29 @@ class AiOrchestrator(
                             detail = "LLDP风险: ${lldpAnalysis.level.label}\n命令:\n${commands.joinToString("\n")}"
                         )
 
+                        val introText = if (isCorrection) {
+                            "我已根据刚才的交换机报错重新修正了方案，请核对下方命令行后确认执行："
+                        } else {
+                            "已完成现网侦察并生成 **$targetIntf** 的配置方案，请确认下方命令行（支持微调）无误后再执行："
+                        }
+
+                        appendChat(
+                            ChatMessage(
+                                role = ChatRole.ASSISTANT,
+                                text = introText,
+                                reconSteps = lastReconSteps.toList(),
+                                proposal = proposal,
+                                proposalStatus = ProposalCardStatus.PENDING
+                            )
+                        )
                         _phase.value = AiWorkflowPhase.ProposingChange(
                             proposal = proposal,
                             reconSteps = lastReconSteps.toList()
                         )
                         if (lldpAnalysis.level == LldpRiskLevel.CRITICAL) {
-                            onSpeak("警告，目标端口检测到上联级联设备，请务必在确认卡片中核对后再执行。")
+                            onSpeak("警告，目标端口检测到上联级联设备，请务必核对后再决定是否执行。")
                         } else {
-                            onSpeak("已生成 $targetIntf 的配置修改方案，请在屏幕上确认后执行。")
+                            onSpeak("已生成 $targetIntf 的配置命令行，请在对话卡片中确认后执行。")
                         }
                         return
                     }
@@ -353,16 +448,17 @@ class AiOrchestrator(
             }
         }
 
-        _phase.value = AiWorkflowPhase.Error("AI 侦察轮次已达上限，请尝试更明确地描述端口号与目标 VLAN。")
+        val limitMsg = "AI 侦察轮次已达上限，请直接告诉我更具体的接口名或目标 VLAN。"
+        appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = limitMsg, isError = true))
+        _phase.value = AiWorkflowPhase.Error(limitMsg)
     }
 
-    /**
-     * 人工点击【确认执行】后逐行下发配置：
-     * - 二次校验用户可能编辑过的命令
-     * - 执行前自动保存本地端口快照
-     * - 逐行监测报错关键字，报错立即中止并自动交回 AI 纠错再弹窗确认
-     * - 成功后自动复查端口配置和物理 UP/DOWN 状态，播报结果并询问是否保存
-     */
+    fun markProposalCancelled(proposalId: String) {
+        updateProposalStatus(proposalId, ProposalCardStatus.CANCELLED)
+        appendChat(ChatMessage(role = ChatRole.SYSTEM, text = "已取消本次变更，交换机配置零改动。你可以继续告诉我需要调整的地方。"))
+        _phase.value = AiWorkflowPhase.Idle
+    }
+
     suspend fun confirmAndExecuteProposal(
         proposal: ChangeProposal,
         editedCommands: List<String>,
@@ -382,6 +478,14 @@ class AiOrchestrator(
                 summary = "二次校验拦截高危命令",
                 detail = safety.reason
             )
+            appendChat(
+                ChatMessage(
+                    role = ChatRole.ASSISTANT,
+                    text = "🛡 二次校验拦截：${safety.reason}",
+                    isBlocked = true,
+                    blockedCommands = safety.blockedCommands
+                )
+            )
             _phase.value = AiWorkflowPhase.Blocked(
                 title = "高危命令拦截",
                 reason = safety.reason,
@@ -390,7 +494,8 @@ class AiOrchestrator(
             return
         }
 
-        // Save pre-change snapshot before touching switch config (unless this itself is a rollback)
+        updateProposalStatus(proposal.id, ProposalCardStatus.EXECUTING)
+
         var savedSnapshotId: String? = null
         if (!proposal.isRollback && proposal.rollbackCommands.isNotEmpty()) {
             val snap = PortSnapshot(
@@ -421,6 +526,7 @@ class AiOrchestrator(
             val resp = sessionManager.executeCommand(cmd, timeoutMs = 4500L, autoHandlePager = true)
             if (resp.cliError != null) {
                 val errMsg = resp.cliError
+                updateProposalStatus(proposal.id, ProposalCardStatus.CANCELLED)
                 sessionManager.appendLine(
                     "【报错中止】命令 '$cmd' 执行失败: $errMsg（已立即停止后续命令）",
                     TerminalLineType.ERROR
@@ -433,15 +539,19 @@ class AiOrchestrator(
                     detail = "已执行:\n${executed.joinToString("\n")}\n失败命令: $cmd\n设备回显:\n${resp.output}"
                 )
 
-                // Return to exec view safely before AI diagnoses and retries
                 VendorAdapter.exitToExecCommand(device.vendor, sessionManager.deviceContext.value.promptMode)?.let {
                     sessionManager.executeCommand(it, timeoutMs = 2500L, autoHandlePager = false)
                 }
 
-                // Trigger AI self-correction if LLM is configured
                 if (llmConfig.isConfigured && !proposal.isRollback) {
                     _phase.value = AiWorkflowPhase.ErrorFixing(failedCommand = cmd, errorText = errMsg)
-                    onSpeak("命令执行报错，已中止后续下发，正在由 AI 分析并生成修正方案。")
+                    appendChat(
+                        ChatMessage(
+                            role = ChatRole.SYSTEM,
+                            text = "⚠️ 执行 `$cmd` 时交换机报错：$errMsg。已立即中止后续下发，正在让 DeepSeek 分析原因并给出修正方案..."
+                        )
+                    )
+                    onSpeak("命令执行报错，已中止后续下发，正在重新生成修正方案。")
                     requestSelfCorrection(
                         proposal = proposal,
                         executed = executed,
@@ -451,6 +561,7 @@ class AiOrchestrator(
                         onSpeak = onSpeak
                     )
                 } else {
+                    appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = "命令 `$cmd` 执行报错：$errMsg，已立即中止。", isError = true))
                     _phase.value = AiWorkflowPhase.Error("命令 '$cmd' 执行报错：$errMsg，已立即中止后续下发。")
                 }
                 return
@@ -458,7 +569,6 @@ class AiOrchestrator(
             executed.add(cmd)
         }
 
-        // All commands succeeded! Ensure we are out of config mode, then run post-execution verification.
         VendorAdapter.exitToExecCommand(device.vendor, sessionManager.deviceContext.value.promptMode)?.let {
             sessionManager.executeCommand(it, timeoutMs = 2500L, autoHandlePager = false)
         }
@@ -479,7 +589,9 @@ class AiOrchestrator(
             appendLine("目标端口：${proposal.targetInterface}")
             appendLine("核验状态：$linkStatus")
         }.trim()
-        val spoken = "${proposal.targetInterface}${if (proposal.isRollback) "回滚" else "配置"}已完成，当前端口状态 $linkStatus，是否需要保存配置？"
+        val spoken = "${proposal.targetInterface}${if (proposal.isRollback) "回滚" else "配置"}已完成，当前状态 $linkStatus，是否需要保存配置？"
+
+        updateProposalStatus(proposal.id, ProposalCardStatus.EXECUTED)
 
         auditLogger?.log(
             deviceName = deviceName,
@@ -490,30 +602,43 @@ class AiOrchestrator(
         )
 
         val saveCmd = VendorAdapter.saveCommand(device.vendor)
+        val execRes = ExecutionResult(
+            success = true,
+            executedCommands = executed,
+            verificationOutput = verifyText,
+            summary = summary,
+            spokenSummary = spoken,
+            snapshotId = savedSnapshotId
+        )
+
+        appendChat(
+            ChatMessage(
+                role = ChatRole.ASSISTANT,
+                text = summary,
+                executionResult = execRes,
+                saveCommand = saveCmd
+            )
+        )
+
         _phase.value = AiWorkflowPhase.ExecutionCompleted(
-            result = ExecutionResult(
-                success = true,
-                executedCommands = executed,
-                verificationOutput = verifyText,
-                summary = summary,
-                spokenSummary = spoken,
-                snapshotId = savedSnapshotId
-            ),
+            result = execRes,
             saveCommand = saveCmd
         )
         onSpeak(spoken)
     }
 
-    /**
-     * 执行保存配置命令（save / write memory），若遇到 [Y/N] 确认则自动回复 Y。
-     */
-    suspend fun executeSaveConfiguration(saveCommand: String, onSpeak: (String) -> Unit = {}) {
+    suspend fun executeSaveConfiguration(saveCommand: String, messageId: String? = null, onSpeak: (String) -> Unit = {}) {
         val device = sessionManager.deviceContext.value
         val resp = sessionManager.executeCommand(saveCommand, timeoutMs = 8000L, autoHandlePager = false)
         if (resp.output.contains("[Y/N]", ignoreCase = true) || resp.output.contains("(y/n)", ignoreCase = true)) {
             sessionManager.executeCommand("y", timeoutMs = 8000L, autoHandlePager = false)
         }
-        sessionManager.appendLine("配置保存命令 ($saveCommand) 已执行完成。", TerminalLineType.AI)
+        if (messageId != null) {
+            _chatMessages.update { list ->
+                list.map { if (it.id == messageId) it.copy(isSaved = true) else it }
+            }
+        }
+        appendChat(ChatMessage(role = ChatRole.SYSTEM, text = "✅ 已执行保存配置（$saveCommand）。"))
         auditLogger?.log(
             deviceName = device.hostname.ifBlank { device.model },
             vendor = device.vendor.displayName,
@@ -539,7 +664,7 @@ class AiOrchestrator(
             appendLine("交换机原始报错回显：")
             appendLine(rawSwitchOutput.take(1000))
             appendLine()
-            appendLine("请你分析报错原因（例如华为/华三 Trunk 转 Access 需先 undo port trunk allow-pass/permit vlan，或 VLAN 未创建，或语法差异），必要时可先执行 `run_readonly_command` 探测现状或发 `?` 查帮助，然后调用 `propose_config_change` 给出修正后的完整命令方案重新请求用户确认。")
+            appendLine("请分析报错原因（例如华为/华三 Trunk 转 Access 需先 undo port trunk allow-pass/permit vlan，或 VLAN 未创建），必要时先用 `run_readonly_command` 探测，然后调用 `propose_config_change` 给出修正后的完整命令方案重新请求用户确认。")
         }
         activeConversation.put(
             JSONObject()
@@ -553,6 +678,18 @@ class AiOrchestrator(
             isCorrection = true,
             previousError = "命令 `$failedCommand` 报错：${rawSwitchOutput.lines().firstOrNull { it.contains("Error", true) || it.contains("%") } ?: rawSwitchOutput.take(160)}"
         )
+    }
+
+    private fun appendChat(msg: ChatMessage) {
+        _chatMessages.update { (it + msg).takeLast(200) }
+    }
+
+    private fun updateProposalStatus(proposalId: String, status: ProposalCardStatus) {
+        _chatMessages.update { list ->
+            list.map { msg ->
+                if (msg.proposal?.id == proposalId) msg.copy(proposalStatus = status) else msg
+            }
+        }
     }
 
     private fun extractPortStateSummary(verifyText: String): String {

@@ -3,6 +3,7 @@ package com.switchconsole.ai.voice
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognitionService
@@ -12,10 +13,10 @@ import android.speech.tts.TextToSpeech
 import java.util.Locale
 
 /**
- * 封装 Android 系统内置 SpeechRecognizer 与系统 TextToSpeech。
- * 针对小米 HyperOS / 华为 HarmonyOS / OPPO / vivo 等无 Google 语音框架的国行机型做兼容适配：
- * 1. 自动发现设备上可用的 RecognitionService 组件；
- * 2. 若不支持内联长按录音识别，回调 onNeedFallbackIntent 调起系统语音识别弹窗或引导使用输入法语音。
+ * 语音识别与 TTS 播报控制器（无系统白框报错弹窗版）：
+ * - 彻底移除会导致小米 HyperOS 弹出「似乎出错了呢 (2)」的 RecognizerIntent 系统弹窗；
+ * - 优先支持 Android 12+ 端侧离线识别，其次尝试静默内联 RecognitionService；
+ * - 若系统内联语音受限于国行网络/权限，优雅返回错误提示由聊天界面引导「键盘语音」或「设置云端 SenseVoice」。
  */
 class VoiceController(private val context: Context) {
 
@@ -59,50 +60,37 @@ class VoiceController(private val context: Context) {
         if (services.isEmpty()) return null
         val preferred = services.firstOrNull { s ->
             val pkg = s.serviceInfo.packageName.lowercase()
-            pkg.contains("xiaomi") || pkg.contains("miui") || pkg.contains("iflytek") ||
-                pkg.contains("baidu") || pkg.contains("sogou") || pkg.contains("huawei") ||
-                pkg.contains("heytap") || pkg.contains("vivo") || pkg.contains("google")
+            pkg.contains("iflytek") || pkg.contains("baidu") || pkg.contains("sogou") ||
+                pkg.contains("xiaomi") || pkg.contains("miui") || pkg.contains("huawei") ||
+                pkg.contains("heytap") || pkg.contains("vivo")
         } ?: services.first()
         return ComponentName(preferred.serviceInfo.packageName, preferred.serviceInfo.name)
     }
 
-    fun isSpeechRecognitionAvailable(): Boolean {
-        return SpeechRecognizer.isRecognitionAvailable(context) || findBestRecognitionComponent() != null
-    }
-
-    fun buildFallbackSpeechIntent(): Intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "zh-CN")
-        putExtra(RecognizerIntent.EXTRA_PROMPT, "请说出交换机配置指令（如：将 1/0/1 改成 access vlan 20）")
-    }
-
-    fun startListening(
+    fun startInlineSystemSpeech(
         onPartial: (String) -> Unit,
-        onRmsChanged: (Float) -> Unit,
+        onAmplitude: (Float) -> Unit,
         onFinalResult: (String) -> Unit,
-        onFallbackIntent: () -> Unit,
-        onError: (String) -> Unit
+        onSystemSpeechUnsupported: (String) -> Unit
     ) {
-        if (!isSpeechRecognitionAvailable()) {
-            onFallbackIntent()
-            return
-        }
         stopTts()
         destroyRecognizer()
         lastPartialText = ""
 
         val recognizer = runCatching {
-            if (SpeechRecognizer.isRecognitionAvailable(context)) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+            ) {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            } else if (SpeechRecognizer.isRecognitionAvailable(context)) {
                 SpeechRecognizer.createSpeechRecognizer(context)
             } else {
-                val comp = findBestRecognitionComponent()
-                if (comp != null) SpeechRecognizer.createSpeechRecognizer(context, comp) else null
+                findBestRecognitionComponent()?.let { SpeechRecognizer.createSpeechRecognizer(context, it) }
             }
         }.getOrNull()
 
         if (recognizer == null) {
-            onFallbackIntent()
+            onSystemSpeechUnsupported("系统未提供可用内联语音引擎，请在「设置」配置免费云端语音（硅基流动 SenseVoice）或直接使用输入法语音键。")
             return
         }
 
@@ -111,7 +99,9 @@ class VoiceController(private val context: Context) {
             override fun onReadyForSpeech(params: Bundle?) = Unit
             override fun onBeginningOfSpeech() = Unit
             override fun onRmsChanged(rmsdB: Float) {
-                onRmsChanged(rmsdB)
+                // Convert Android SpeechRecognizer rmsdB (-2..12) to smooth 0.08..1.0
+                val norm = ((rmsdB + 2f) / 12f).coerceIn(0.08f, 1.0f)
+                onAmplitude(norm)
             }
             override fun onBufferReceived(buffer: ByteArray?) = Unit
             override fun onEndOfSpeech() = Unit
@@ -120,25 +110,22 @@ class VoiceController(private val context: Context) {
                 if (lastPartialText.isNotBlank() &&
                     (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == SpeechRecognizer.ERROR_NO_MATCH)
                 ) {
-                    val fallback = lastPartialText
+                    val text = lastPartialText
                     lastPartialText = ""
-                    onFinalResult(fallback)
-                    return
-                }
-                if (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
-                    // Common on some Chinese ROMs when inline service refuses binding -> try system voice sheet fallback
-                    onFallbackIntent()
+                    onFinalResult(text)
                     return
                 }
                 val msg = when (error) {
-                    SpeechRecognizer.ERROR_AUDIO -> "麦克风录音异常"
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "缺少录音权限，请授予麦克风权限"
-                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "系统语音服务网络超时"
+                    SpeechRecognizer.ERROR_NETWORK,
+                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+                    SpeechRecognizer.ERROR_CLIENT ->
+                        "系统自带语音服务在当前机型不可用 (code=$error)。建议在「设置」填入免费硅基流动 SenseVoice Key 获得微信级稳定语音，或直接点底部输入框用手机键盘语音键。"
                     SpeechRecognizer.ERROR_NO_MATCH -> "未听清语音内容，请按住重试"
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "未检测到说话声音"
-                    else -> "语音识别失败 (code=$error)，可点击右侧「AI文字」配合输入法语音输入"
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "说话时间太短，请按住不放说完再松开"
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "缺少录音权限，请授予麦克风权限"
+                    else -> "系统语音暂不可用 (code=$error)，可配置云端语音或用键盘语音输入"
                 }
-                onError(msg)
+                onSystemSpeechUnsupported(msg)
             }
 
             override fun onResults(results: Bundle?) {
@@ -148,7 +135,7 @@ class VoiceController(private val context: Context) {
                 if (best.isNotBlank()) {
                     onFinalResult(best)
                 } else {
-                    onError("未识别到有效语音内容")
+                    onSystemSpeechUnsupported("未识别到有效内容，请按住重试")
                 }
             }
 
@@ -174,15 +161,15 @@ class VoiceController(private val context: Context) {
         runCatching {
             recognizer.startListening(intent)
         }.onFailure {
-            onFallbackIntent()
+            onSystemSpeechUnsupported("系统内联语音启动失败，建议在「设置」配置云端 SenseVoice 语音或使用键盘语音输入。")
         }
     }
 
-    fun stopListening() {
+    fun stopInlineSystemSpeech() {
         runCatching { speechRecognizer?.stopListening() }
     }
 
-    fun cancelListening() {
+    fun cancelInlineSystemSpeech() {
         lastPartialText = ""
         runCatching { speechRecognizer?.cancel() }
     }
