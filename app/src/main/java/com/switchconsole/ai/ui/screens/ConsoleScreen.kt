@@ -78,7 +78,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.TextFieldValue
+import com.switchconsole.ai.model.SwitchVendor
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -139,13 +143,26 @@ fun ConsoleScreen(
     // 0 = AI 对话助手 (default, WeChat-style discuss -> confirm -> CLI card), 1 = 交换机串口终端 (raw CLI)
     var activePane by remember { mutableIntStateOf(0) }
     var voiceInputMode by remember { mutableStateOf(false) } // true = 微信「按住 说话」, false = 文字/键盘语音输入框
-    var chatDraft by remember { mutableStateOf("") }
+    var chatDraft by remember { mutableStateOf(TextFieldValue()) }
+    fun stageRequest(text: String) {
+        chatDraft = TextFieldValue(text, selection = TextRange(text.length))
+    }
     var manualInput by remember { mutableStateOf("") }
     var showBaudMenu by remember { mutableStateOf(false) }
 
     val chatListState = rememberLazyListState()
     val terminalListState = rememberLazyListState()
     val chatInputFocus = remember { FocusRequester() }
+    val terminalInputFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    var requestChatKeyboard by remember { mutableStateOf(false) }
+    LaunchedEffect(requestChatKeyboard, activePane, voiceInputMode) {
+        if (requestChatKeyboard && activePane == 0 && !voiceInputMode) {
+            chatInputFocus.requestFocus()
+            keyboard?.show()
+            requestChatKeyboard = false
+        }
+    }
     val haptic = LocalHapticFeedback.current
 
     LaunchedEffect(chatMessages.lastOrNull()?.id, activePane) {
@@ -300,7 +317,18 @@ fun ConsoleScreen(
                     }
                 }
 
-                // WeChat-style Bottom Input Dock: [ ⌨️/] [ 按住 说话  OR  输入框 + 发送 ]
+                if (!voiceInputMode && deviceContext.vendor == SwitchVendor.HUAWEI &&
+                    com.switchconsole.ai.serial.PromptDetector.isCommandReadyPrompt(deviceContext.promptMode)) {
+                    Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { stageRequest("查看 Console 口认证方式") }) {
+                            Text("查看串口认证")
+                        }
+                        TextButton(onClick = { stageRequest("取消 Console 口登录密码") }) {
+                            Text("取消串口密码")
+                        }
+                    }
+                }
+
                 Surface(
                     color = NocColors.Surface,
                     tonalElevation = 4.dp,
@@ -313,9 +341,17 @@ fun ConsoleScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 10.dp, vertical = 8.dp)
                     ) {
-                        // Left Mode Toggle (WeChat style: switch between Voice PTT and Keyboard/Keyboard-Voice)
+                        IconButton(onClick = {
+                            voiceInputMode = false
+                            requestChatKeyboard = true
+                        }, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Default.Keyboard, contentDescription = "打开手机键盘")
+                        }
                         IconButton(
-                            onClick = { voiceInputMode = !voiceInputMode },
+                            onClick = {
+                                voiceInputMode = !voiceInputMode
+                                if (voiceInputMode) keyboard?.hide() else requestChatKeyboard = true
+                            },
                             modifier = Modifier
                                 .size(44.dp)
                                 .clip(CircleShape)
@@ -409,15 +445,14 @@ fun ConsoleScreen(
                                 placeholder = {
                                     Text("输入问题或配置需求", fontSize = 12.sp, color = NocColors.TextMuted)
                                 },
-                                singleLine = false,
-                                maxLines = 3,
+                                singleLine = true,
                                 textStyle = TextStyle(fontSize = 14.sp, color = NocColors.TextPrimary),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send, showKeyboardOnFocus = true),
                                 keyboardActions = KeyboardActions(
                                     onSend = {
-                                        if (chatDraft.isNotBlank()) {
-                                            onSubmitChatText(chatDraft)
-                                            chatDraft = ""
+                                        if (chatDraft.text.isNotBlank()) {
+                                            onSubmitChatText(chatDraft.text)
+                                            chatDraft = TextFieldValue()
                                         }
                                     }
                                 ),
@@ -433,12 +468,12 @@ fun ConsoleScreen(
                             )
                             Button(
                                 onClick = {
-                                    if (chatDraft.isNotBlank()) {
-                                        onSubmitChatText(chatDraft)
-                                        chatDraft = ""
+                                    if (chatDraft.text.isNotBlank()) {
+                                        onSubmitChatText(chatDraft.text)
+                                        chatDraft = TextFieldValue()
                                     }
                                 },
-                                enabled = chatDraft.isNotBlank(),
+                                enabled = chatDraft.text.isNotBlank(),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = NocColors.Emerald, contentColor = Color.White),
                                 modifier = Modifier.height(46.dp)
@@ -538,6 +573,7 @@ fun ConsoleScreen(
                     QuickKeyButton("清屏", onClick = onClearTerminal)
                 }
 
+                val isPasswordPrompt = deviceContext.promptMode == com.switchconsole.ai.model.PromptMode.PASSWORD
                 // Manual CLI Input
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -546,15 +582,21 @@ fun ConsoleScreen(
                         .background(NocColors.Surface)
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                 ) {
+                    IconButton(onClick = {
+                        terminalInputFocus.requestFocus()
+                        keyboard?.show()
+                    }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.Keyboard, contentDescription = "打开终端键盘")
+                    }
                     OutlinedTextField(
                         value = manualInput,
-                        visualTransformation = if (deviceContext.promptMode == com.switchconsole.ai.model.PromptMode.PASSWORD)
+                        visualTransformation = if (isPasswordPrompt)
                             androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
                         onValueChange = { manualInput = it },
-                        placeholder = { Text(if (deviceContext.promptMode == com.switchconsole.ai.model.PromptMode.PASSWORD) "输入登录密码" else "输入交换机命令", fontSize = 12.sp, color = NocColors.TextMuted) },
+                        placeholder = { Text(if (isPasswordPrompt) "输入登录密码" else "输入交换机命令", fontSize = 12.sp, color = NocColors.TextMuted) },
                         singleLine = true,
                         textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = NocColors.TextPrimary),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send, keyboardType = if (deviceContext.promptMode == com.switchconsole.ai.model.PromptMode.PASSWORD) androidx.compose.ui.text.input.KeyboardType.Password else androidx.compose.ui.text.input.KeyboardType.Text),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send, showKeyboardOnFocus = true, keyboardType = if (isPasswordPrompt) androidx.compose.ui.text.input.KeyboardType.Password else androidx.compose.ui.text.input.KeyboardType.Text),
                         keyboardActions = KeyboardActions(
                             onSend = {
                                 onSendManualCommand(manualInput)
@@ -567,7 +609,7 @@ fun ConsoleScreen(
                             focusedBorderColor = NocColors.Cyan,
                             unfocusedBorderColor = NocColors.Border
                         ),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).focusRequester(terminalInputFocus)
                     )
                     Spacer(Modifier.width(6.dp))
                     IconButton(
