@@ -245,6 +245,7 @@ class AiOrchestrator(
                 steps = lastReconSteps.toList()
             )
 
+            sanitizeConversationHistory()
             val respResult = llmClient.chatWithTools(llmConfig, activeConversation, tools)
             if (respResult.isFailure) {
                 val errMsg = respResult.exceptionOrNull()?.message ?: "AI 调用失败"
@@ -269,6 +270,26 @@ class AiOrchestrator(
                 _phase.value = AiWorkflowPhase.Idle
                 onSpeak(replyText.take(80))
                 return
+            }
+
+            // Track answered tool_call_ids so EVERY tool_call in assistantResp gets a role=tool message before returning
+            val answeredIds = mutableSetOf<String>()
+            fun respondToToolCall(callId: String, content: String) {
+                if (answeredIds.add(callId)) {
+                    activeConversation.put(
+                        JSONObject()
+                            .put("role", "tool")
+                            .put("tool_call_id", callId)
+                            .put("content", content)
+                    )
+                }
+            }
+            fun closeRemainingToolCalls(reason: String) {
+                for (remaining in assistantResp.toolCalls) {
+                    if (remaining.id !in answeredIds) {
+                        respondToToolCall(remaining.id, reason)
+                    }
+                }
             }
 
             for (call in assistantResp.toolCalls) {
@@ -319,12 +340,7 @@ class AiOrchestrator(
                             )
                         }
 
-                        activeConversation.put(
-                            JSONObject()
-                                .put("role", "tool")
-                                .put("tool_call_id", call.id)
-                                .put("content", toolOutput)
-                        )
+                        respondToToolCall(call.id, toolOutput)
                     }
 
                     "answer_readonly_query" -> {
@@ -332,6 +348,9 @@ class AiOrchestrator(
                         val spoken = call.argumentsJson.optString("spoken_summary", summary.take(80))
                         val details = call.argumentsJson.optString("details", "")
                         val fullText = if (details.isNotBlank()) "$summary\n\n$details" else summary
+                        respondToToolCall(call.id, "READONLY_ANSWER_DELIVERED")
+                        closeRemainingToolCalls("SKIPPED_AFTER_READONLY_ANSWER")
+
                         auditLogger?.log(
                             deviceName = deviceName,
                             vendor = device.vendor.displayName,
@@ -367,6 +386,8 @@ class AiOrchestrator(
 
                         val cfgSafety = SafetyGuard.validateConfigCommands(commands)
                         if (!cfgSafety.allowed) {
+                            respondToToolCall(call.id, "BLOCKED_BY_SAFETY_GUARD: ${cfgSafety.reason}")
+                            closeRemainingToolCalls("SKIPPED_AFTER_SAFETY_BLOCK")
                             auditLogger?.log(
                                 deviceName = deviceName,
                                 vendor = device.vendor.displayName,
@@ -390,6 +411,9 @@ class AiOrchestrator(
                             onSpeak("AI 生成的方案包含高危命令，已被安全规则拦截。")
                             return
                         }
+
+                        respondToToolCall(call.id, "PROPOSAL_SHOWN_TO_USER_AWAITING_CONFIRMATION")
+                        closeRemainingToolCalls("SKIPPED_AWAITING_USER_CONFIRMATION")
 
                         val lldpAnalysis = SafetyGuard.analyzeLldpRisk(
                             targetInterface = targetIntf,
@@ -444,6 +468,10 @@ class AiOrchestrator(
                         }
                         return
                     }
+
+                    else -> {
+                        respondToToolCall(call.id, "UNKNOWN_TOOL: ${call.name}")
+                    }
                 }
             }
         }
@@ -451,6 +479,60 @@ class AiOrchestrator(
         val limitMsg = "AI 侦察轮次已达上限，请直接告诉我更具体的接口名或目标 VLAN。"
         appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = limitMsg, isError = true))
         _phase.value = AiWorkflowPhase.Error(limitMsg)
+    }
+
+    /**
+     * 协议自愈兜底：确保发给 DeepSeek 的对话历史中，每条带 tool_calls 的 assistant 消息
+     * 后面都严格紧跟所有对应 tool_call_id 的 role=tool 消息，彻底杜绝 HTTP 400。
+     */
+    private fun sanitizeConversationHistory() {
+        val repaired = JSONArray()
+        var i = 0
+        val len = activeConversation.length()
+        while (i < len) {
+            val msg = activeConversation.optJSONObject(i)
+            if (msg == null) {
+                i++
+                continue
+            }
+            repaired.put(msg)
+            val role = msg.optString("role")
+            val toolCalls = if (role == "assistant") msg.optJSONArray("tool_calls") else null
+            if (toolCalls != null && toolCalls.length() > 0) {
+                val expectedIds = mutableListOf<String>()
+                for (t in 0 until toolCalls.length()) {
+                    val id = toolCalls.optJSONObject(t)?.optString("id").orEmpty()
+                    if (id.isNotBlank()) expectedIds.add(id)
+                }
+                val foundIds = mutableSetOf<String>()
+                var j = i + 1
+                while (j < len) {
+                    val next = activeConversation.optJSONObject(j)
+                    if (next?.optString("role") == "tool") {
+                        val tid = next.optString("tool_call_id")
+                        if (tid.isNotBlank()) foundIds.add(tid)
+                        repaired.put(next)
+                        j++
+                    } else {
+                        break
+                    }
+                }
+                for (missingId in expectedIds) {
+                    if (missingId !in foundIds) {
+                        repaired.put(
+                            JSONObject()
+                                .put("role", "tool")
+                                .put("tool_call_id", missingId)
+                                .put("content", "OK")
+                        )
+                    }
+                }
+                i = j
+            } else {
+                i++
+            }
+        }
+        activeConversation = repaired
     }
 
     fun markProposalCancelled(proposalId: String) {
@@ -495,6 +577,17 @@ class AiOrchestrator(
         }
 
         updateProposalStatus(proposal.id, ProposalCardStatus.EXECUTING)
+
+        // Normalize view before starting config commands: if switch is ALREADY inside [HUAWEI] / [H3C] / (config)#
+        // and the proposal starts with `system-view` / `configure terminal`, exit to exec view first so `system-view` never errors!
+        val firstCmdLower = cleanCommands.firstOrNull()?.lowercase().orEmpty()
+        val startsWithEnterConfig = firstCmdLower in setOf("system-view", "sys", "configure terminal", "conf t", "config")
+        if (startsWithEnterConfig && sessionManager.deviceContext.value.promptMode == com.switchconsole.ai.model.PromptMode.CONFIG) {
+            val exitCmd = VendorAdapter.exitToExecCommand(device.vendor, com.switchconsole.ai.model.PromptMode.CONFIG)
+                ?: if (firstCmdLower.startsWith("sys")) "return" else "end"
+            sessionManager.appendLine("检测到当前已处于配置视图，先执行 `$exitCmd` 归位再下发...", TerminalLineType.SYSTEM)
+            sessionManager.executeCommand(exitCmd, timeoutMs = 2500L, autoHandlePager = false)
+        }
 
         var savedSnapshotId: String? = null
         if (!proposal.isRollback && proposal.rollbackCommands.isNotEmpty()) {

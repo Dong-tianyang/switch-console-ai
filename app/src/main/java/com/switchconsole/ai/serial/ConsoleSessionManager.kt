@@ -355,7 +355,13 @@ class ConsoleSessionManager(
 
         if (detected != null) {
             _deviceContext.update {
+                val inferredVendor = if (it.vendor == SwitchVendor.UNKNOWN) {
+                    VendorAdapter.guessVendorFromPrompt(detected.rawPrompt)
+                } else {
+                    it.vendor
+                }
                 it.copy(
+                    vendor = inferredVendor,
                     promptMode = detected.mode,
                     rawPrompt = detected.rawPrompt,
                     hostname = detected.hostname.ifBlank { it.hostname }
@@ -455,7 +461,13 @@ class ConsoleSessionManager(
             newLines.add(tail)
             partialLine.clear()
             _deviceContext.update {
+                val inferredVendor = if (it.vendor == SwitchVendor.UNKNOWN) {
+                    VendorAdapter.guessVendorFromPrompt(detectedTail.rawPrompt)
+                } else {
+                    it.vendor
+                }
                 it.copy(
+                    vendor = inferredVendor,
                     promptMode = detectedTail.mode,
                     rawPrompt = detectedTail.rawPrompt,
                     hostname = detectedTail.hostname.ifBlank { it.hostname }

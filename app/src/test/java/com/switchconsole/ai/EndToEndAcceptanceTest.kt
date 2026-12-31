@@ -43,6 +43,25 @@ class EndToEndAcceptanceTest {
             messages: JSONArray,
             tools: JSONArray
         ): Result<LlmAssistantResponse> {
+            // Enforce strict OpenAI / DeepSeek protocol: every assistant tool_calls MUST be followed by matching role=tool messages
+            for (i in 0 until messages.length()) {
+                val msg = messages.getJSONObject(i)
+                val calls = if (msg.optString("role") == "assistant") msg.optJSONArray("tool_calls") else null
+                if (calls != null && calls.length() > 0) {
+                    val expected = (0 until calls.length()).map { calls.getJSONObject(it).getString("id") }.toSet()
+                    val actual = mutableSetOf<String>()
+                    var j = i + 1
+                    while (j < messages.length() && messages.getJSONObject(j).optString("role") == "tool") {
+                        actual.add(messages.getJSONObject(j).getString("tool_call_id"))
+                        j++
+                    }
+                    if (!actual.containsAll(expected)) {
+                        return Result.failure(
+                            IllegalStateException("HTTP 400: insufficient tool messages following tool_calls message (expected=$expected actual=$actual)")
+                        )
+                    }
+                }
+            }
             val next = queue.removeFirstOrNull()
                 ?: return Result.failure(IllegalStateException("No more scripted LLM responses"))
             return Result.success(next)
