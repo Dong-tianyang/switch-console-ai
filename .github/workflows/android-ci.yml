@@ -24,8 +24,14 @@ jobs:
       - name: Run Unit Tests
         run: ./gradlew testDebugUnitTest
 
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug
+      - name: Build Debug & Compact Release APKs
+        run: ./gradlew assembleDebug assembleRelease
+
+      - name: Upload Compact Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SwitchConsoleAI-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
