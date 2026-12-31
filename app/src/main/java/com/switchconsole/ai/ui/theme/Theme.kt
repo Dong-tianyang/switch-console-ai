@@ -6,22 +6,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 object NocColors {
-    val Background = Color(0xFF0B111E)
-    val Surface = Color(0xFF121B2E)
-    val SurfaceVariant = Color(0xFF1A253C)
-    val TerminalBg = Color(0xFF060A12)
-    val Border = Color(0xFF263552)
+    val Background = Color(0xFF151719)
+    val Surface = Color(0xFF1E2124)
+    val SurfaceVariant = Color(0xFF292D31)
+    val TerminalBg = Color(0xFF101214)
+    val Border = Color(0xFF373D42)
 
-    val Cyan = Color(0xFF38BDF8)
-    val CyanDim = Color(0xFF0EA5E9)
-    val Emerald = Color(0xFF10B981)
-    val Amber = Color(0xFFF59E0B)
-    val Crimson = Color(0xFFEF4444)
-    val Purple = Color(0xFFA78BFA)
+    val Cyan = Color(0xFF9BC3FF)
+    val CyanDim = Color(0xFF447CC3)
+    val Emerald = Color(0xFF52B894)
+    val Amber = Color(0xFFE7B773)
+    val Crimson = Color(0xFFFF8A83)
+    val Purple = Color(0xFFA9BBCE)
 
-    val TextPrimary = Color(0xFFF1F5F9)
-    val TextSecondary = Color(0xFF94A3B8)
-    val TextMuted = Color(0xFF64748B)
+    val TextPrimary = Color(0xFFF2F4F6)
+    val TextSecondary = Color(0xFFBDC4CB)
+    val TextMuted = Color(0xFF99A4AF)
 }
 
 private val NocDarkColorScheme = darkColorScheme(

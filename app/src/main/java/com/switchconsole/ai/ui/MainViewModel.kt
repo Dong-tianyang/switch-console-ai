@@ -376,7 +376,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 messageId = messageId,
                 onSpeak = { voiceController.speak(it) }
             )
-            showToast("已发送保存命令 ($saveCommand)")
         }
     }
 

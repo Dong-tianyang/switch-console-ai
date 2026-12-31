@@ -5,14 +5,21 @@ import com.switchconsole.ai.ai.LlmAssistantResponse
 import com.switchconsole.ai.ai.LlmClient
 import com.switchconsole.ai.ai.LlmToolCall
 import com.switchconsole.ai.model.AiWorkflowPhase
+import com.switchconsole.ai.model.ConnectionState
+import com.switchconsole.ai.model.ConnectionType
 import com.switchconsole.ai.model.LldpRiskLevel
 import com.switchconsole.ai.model.LlmConfig
 import com.switchconsole.ai.model.MockSwitchProfile
 import com.switchconsole.ai.model.SwitchVendor
 import com.switchconsole.ai.serial.ConsoleSessionManager
+import com.switchconsole.ai.transport.ConsoleTransport
 import com.switchconsole.ai.storage.SnapshotRepository
 import com.switchconsole.ai.transport.MockSwitchTransport
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -68,6 +75,39 @@ class EndToEndAcceptanceTest {
         }
 
         override suspend fun testConnection(config: LlmConfig): Result<String> = Result.success("OK")
+    }
+
+    private class PasswordPromptTransport : ConsoleTransport {
+        private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
+        private val _incoming = MutableSharedFlow<ByteArray>(extraBufferCapacity = 16)
+        val writes = mutableListOf<String>()
+
+        override val state = _state.asStateFlow()
+        override val incomingBytes = _incoming.asSharedFlow()
+
+        override suspend fun connect(baudRate: Int): Result<Unit> {
+            _state.value = ConnectionState.Connected(
+                type = ConnectionType.USB_SERIAL,
+                label = "测试串口",
+                detail = "等待登录密码",
+                baudRate = baudRate
+            )
+            return Result.success(Unit)
+        }
+
+        override suspend fun disconnect() {
+            _state.value = ConnectionState.Disconnected
+        }
+
+        override suspend fun write(data: ByteArray): Result<Unit> {
+            writes.add(String(data, Charsets.UTF_8))
+            if (String(data, Charsets.UTF_8).contains("\r\n")) {
+                _incoming.emit("Password:".toByteArray(Charsets.UTF_8))
+            }
+            return Result.success(Unit)
+        }
+
+        override suspend fun setBaudRate(baudRate: Int): Result<Unit> = Result.success(Unit)
     }
 
     private fun toolResponse(callId: String, name: String, args: JSONObject): LlmAssistantResponse {
@@ -462,6 +502,38 @@ class EndToEndAcceptanceTest {
         val prop = (orchestrator.phase.value as AiWorkflowPhase.ProposingChange).proposal
         assertTrue(prop.commands.contains("undo authentication-mode"))
 
+        session.disconnect()
+    }
+
+    @Test
+    fun aiAssistantDoesNotSendCommandsWhileConsoleWaitsForPassword() = runBlocking {
+        val snapFile = File.createTempFile("snaps_password_guard", ".json").apply { deleteOnExit() }
+        val session = ConsoleSessionManager()
+        val transport = PasswordPromptTransport()
+        session.connect(transport, baudRate = 9600, autoProbeBaud = false)
+
+        assertEquals(com.switchconsole.ai.model.PromptMode.PASSWORD, session.deviceContext.value.promptMode)
+
+        var llmCalls = 0
+        val llm = object : LlmClient {
+            override suspend fun chatWithTools(
+                config: LlmConfig,
+                messages: JSONArray,
+                tools: JSONArray
+            ): Result<LlmAssistantResponse> {
+                llmCalls++
+                return Result.failure(IllegalStateException("The LLM should not be called at a password prompt"))
+            }
+
+            override suspend fun testConnection(config: LlmConfig): Result<String> = Result.success("OK")
+        }
+        val orchestrator = AiOrchestrator(session, llm, SnapshotRepository(snapFile))
+
+        orchestrator.processUserInstruction("取消 console 密码", testConfig)
+
+        assertEquals(0, llmCalls)
+        assertTrue(transport.writes.all { it.isBlank() })
+        assertTrue(orchestrator.chatMessages.value.last().text.contains("没有发送命令"))
         session.disconnect()
     }
 }

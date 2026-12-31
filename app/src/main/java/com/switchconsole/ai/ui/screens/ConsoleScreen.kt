@@ -138,7 +138,7 @@ fun ConsoleScreen(
 ) {
     // 0 = AI 对话助手 (default, WeChat-style discuss -> confirm -> CLI card), 1 = 交换机串口终端 (raw CLI)
     var activePane by remember { mutableIntStateOf(0) }
-    var voiceInputMode by remember { mutableStateOf(true) } // true = 微信「按住 说话」, false = 文字/键盘语音输入框
+    var voiceInputMode by remember { mutableStateOf(false) } // true = 微信「按住 说话」, false = 文字/键盘语音输入框
     var chatDraft by remember { mutableStateOf("") }
     var manualInput by remember { mutableStateOf("") }
     var showBaudMenu by remember { mutableStateOf(false) }
@@ -148,15 +148,15 @@ fun ConsoleScreen(
     val chatInputFocus = remember { FocusRequester() }
     val haptic = LocalHapticFeedback.current
 
-    LaunchedEffect(chatMessages.size, activePane) {
+    LaunchedEffect(chatMessages.lastOrNull()?.id, activePane) {
         if (activePane == 0 && chatMessages.isNotEmpty()) {
             chatListState.animateScrollToItem(chatMessages.lastIndex)
         }
     }
 
-    LaunchedEffect(terminalLines.size, activePane) {
+    LaunchedEffect(terminalLines.lastOrNull()?.id, activePane) {
         if (activePane == 1 && terminalLines.isNotEmpty()) {
-            terminalListState.animateScrollToItem(terminalLines.lastIndex)
+            terminalListState.scrollToItem(terminalLines.lastIndex)
         }
     }
 
@@ -180,66 +180,17 @@ fun ConsoleScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(NocColors.SurfaceVariant)
-                                .border(
-                                    1.dp,
-                                    when (connectionState) {
-                                        is ConnectionState.Connected -> NocColors.Emerald
-                                        is ConnectionState.Connecting -> NocColors.Amber
-                                        is ConnectionState.Error -> NocColors.Crimson
-                                        is ConnectionState.Disconnected -> NocColors.Border
-                                    },
-                                    RoundedCornerShape(10.dp)
-                                )
-                                .clickable { onOpenConnectionDialog() }
-                                .padding(horizontal = 10.dp, vertical = 7.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(9.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when (connectionState) {
-                                            is ConnectionState.Connected -> NocColors.Emerald
-                                            is ConnectionState.Connecting -> NocColors.Amber
-                                            is ConnectionState.Error -> NocColors.Crimson
-                                            is ConnectionState.Disconnected -> NocColors.TextMuted
-                                        }
-                                    )
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = when (connectionState) {
-                                        is ConnectionState.Connected -> connectionState.label
-                                        is ConnectionState.Connecting -> "正在连接..."
-                                        is ConnectionState.Error -> "连接失败"
-                                        is ConnectionState.Disconnected -> "未连接交换机"
-                                    },
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = NocColors.TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = when (connectionState) {
-                                        is ConnectionState.Connected -> deviceContext.summaryLabel
-                                        is ConnectionState.Connecting -> connectionState.label
-                                        is ConnectionState.Error -> "点击右侧按钮重新连接"
-                                        is ConnectionState.Disconnected -> "支持 FT232R 串口线 / 模拟交换机"
-                                    },
-                                    fontSize = 11.sp,
-                                    color = if (isConnected) NocColors.Cyan else NocColors.TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                        Column(Modifier.weight(1f).clickable { onOpenConnectionDialog() }.padding(vertical = 6.dp)) {
+                            Text(if (isConnected) deviceContext.hostname.ifBlank { "交换机" } else "设备连接",
+                                fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = NocColors.TextPrimary,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(when (connectionState) {
+                                is ConnectionState.Connected -> connectionState.label.substringBefore(" /") + "  ·  " + deviceContext.promptMode.label
+                                is ConnectionState.Connecting -> "正在连接…"
+                                is ConnectionState.Error -> "连接失败，轻触重试"
+                                else -> "USB、蓝牙或模拟设备"
+                            }, color = if (isConnected && !com.switchconsole.ai.serial.PromptDetector.isCommandReadyPrompt(deviceContext.promptMode)) NocColors.Amber else NocColors.TextSecondary,
+                                fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
 
                         Box {
@@ -280,7 +231,7 @@ fun ConsoleScreen(
                             Button(
                                 onClick = onDisconnect,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = NocColors.Crimson, contentColor = Color.White),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = NocColors.Crimson),
                                 modifier = Modifier.height(34.dp)
                             ) {
                                 Text("断开", fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -297,75 +248,22 @@ fun ConsoleScreen(
                         }
                     }
 
-                    Spacer(Modifier.height(6.dp))
-                    ConnectionResultBanner(
-                        connectionState = connectionState,
-                        deviceContext = deviceContext,
-                        isInitializing = isInitializing,
-                        onRetryOrConnect = onOpenConnectionDialog
-                    )
-
-                    // Segmented Switch: AI 对话助手 vs 交换机串口终端
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(NocColors.TerminalBg)
-                            .border(1.dp, NocColors.Border, RoundedCornerShape(10.dp))
-                            .padding(3.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        PaneToggleChip(
-                            label = "AI 对话助手",
-                            icon = Icons.AutoMirrored.Filled.Chat,
-                            selected = activePane == 0,
-                            onClick = { activePane = 0 },
-                            modifier = Modifier.weight(1f)
-                        )
-                        PaneToggleChip(
-                            label = "交换机终端 (${terminalLines.size})",
-                            icon = Icons.Default.Terminal,
-                            selected = activePane == 1,
-                            onClick = { activePane = 1 },
-                            modifier = Modifier.weight(1f)
-                        )
+                    if (connectionState is ConnectionState.Error) {
+                        ConnectionResultBanner(connectionState, deviceContext, isInitializing, onOpenConnectionDialog)
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        PaneToggleChip("对话", Icons.AutoMirrored.Filled.Chat, activePane == 0, { activePane = 0 }, Modifier.weight(1f))
+                        PaneToggleChip("终端", Icons.Default.Terminal, activePane == 1, { activePane = 1 }, Modifier.weight(1f))
                         if (activePane == 0) {
-                            Spacer(Modifier.width(4.dp))
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (ttsEnabled) NocColors.Emerald.copy(alpha = 0.18f) else NocColors.SurfaceVariant,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (ttsEnabled) NocColors.Emerald.copy(alpha = 0.7f) else NocColors.Border
-                                ),
-                                modifier = Modifier.clickable(onClick = onToggleTts)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (ttsEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-                                        contentDescription = if (ttsEnabled) "关闭语音播报" else "开启语音播报",
-                                        tint = if (ttsEnabled) NocColors.Emerald else NocColors.TextMuted,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Spacer(Modifier.width(3.dp))
-                                    Text(
-                                        text = if (ttsEnabled) "播报" else "静音",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (ttsEnabled) NocColors.Emerald else NocColors.TextMuted
-                                    )
-                                }
+                            IconButton(onClick = onToggleTts) {
+                                Icon(if (ttsEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                                    if (ttsEnabled) "关闭播报" else "开启播报", tint = NocColors.TextSecondary)
                             }
-                            IconButton(onClick = onNewChat, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Default.AddComment, contentDescription = "新对话", tint = NocColors.TextSecondary, modifier = Modifier.size(16.dp))
+                            IconButton(onClick = onNewChat) {
+                                Icon(Icons.Default.AddComment, "新对话", tint = NocColors.TextSecondary)
                             }
                         }
                     }
-
                     if (isInitializing) {
                         Spacer(Modifier.height(4.dp))
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp), color = NocColors.Cyan)
@@ -402,7 +300,7 @@ fun ConsoleScreen(
                     }
                 }
 
-                // WeChat-style Bottom Input Dock: [ ⌨️/🎙️ ] [ 按住 说话  OR  输入框 + 发送 ]
+                // WeChat-style Bottom Input Dock: [ ⌨️/] [ 按住 说话  OR  输入框 + 发送 ]
                 Surface(
                     color = NocColors.Surface,
                     tonalElevation = 4.dp,
@@ -509,7 +407,7 @@ fun ConsoleScreen(
                                 value = chatDraft,
                                 onValueChange = { chatDraft = it },
                                 placeholder = {
-                                    Text("输入需求或点键盘语音键跟 AI 探讨...", fontSize = 12.sp, color = NocColors.TextMuted)
+                                    Text("输入问题或配置需求", fontSize = 12.sp, color = NocColors.TextMuted)
                                 },
                                 singleLine = false,
                                 maxLines = 3,
@@ -585,14 +483,14 @@ fun ConsoleScreen(
                             ) {
                                 Icon(Icons.Default.Cable, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("一键连接有线 USB Console (FT232R)", fontWeight = FontWeight.Bold)
+                                Text("连接 USB 串口", fontWeight = FontWeight.Bold)
                             }
                             OutlinedButton(
                                 onClick = onOpenConnectionDialog,
                                 border = BorderStroke(1.dp, NocColors.Cyan),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("选择设备 / 接入模拟交换机", color = NocColors.Cyan)
+                                Text("其他连接方式", color = NocColors.Cyan)
                             }
                         }
                     } else {
@@ -604,7 +502,7 @@ fun ConsoleScreen(
                         ) {
                             items(terminalLines, key = { it.id }) { line ->
                                 val color = when (line.type) {
-                                    TerminalLineType.RX -> Color(0xFFD1FAE5)
+                                    TerminalLineType.RX -> NocColors.TextPrimary
                                     TerminalLineType.TX -> NocColors.Cyan
                                     TerminalLineType.AI -> NocColors.Purple
                                     TerminalLineType.SYSTEM -> NocColors.TextMuted
@@ -650,11 +548,13 @@ fun ConsoleScreen(
                 ) {
                     OutlinedTextField(
                         value = manualInput,
+                        visualTransformation = if (deviceContext.promptMode == com.switchconsole.ai.model.PromptMode.PASSWORD)
+                            androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
                         onValueChange = { manualInput = it },
-                        placeholder = { Text("手动输入 CLI 命令（直接发往交换机）", fontSize = 12.sp, color = NocColors.TextMuted) },
+                        placeholder = { Text(if (deviceContext.promptMode == com.switchconsole.ai.model.PromptMode.PASSWORD) "输入登录密码" else "输入交换机命令", fontSize = 12.sp, color = NocColors.TextMuted) },
                         singleLine = true,
                         textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = NocColors.TextPrimary),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send, keyboardType = if (deviceContext.promptMode == com.switchconsole.ai.model.PromptMode.PASSWORD) androidx.compose.ui.text.input.KeyboardType.Password else androidx.compose.ui.text.input.KeyboardType.Text),
                         keyboardActions = KeyboardActions(
                             onSend = {
                                 onSendManualCommand(manualInput)
@@ -821,13 +721,12 @@ private fun ChatBubbleItem(
             ) {
                 Surface(
                     shape = RoundedCornerShape(topStart = 16.dp, topEnd = 4.dp, bottomStart = 16.dp, bottomEnd = 16.dp),
-                    color = NocColors.Emerald.copy(alpha = 0.22f),
-                    border = BorderStroke(1.dp, NocColors.Emerald.copy(alpha = 0.6f)),
+                    color = NocColors.Cyan.copy(alpha = 0.14f),
                     modifier = Modifier.widthIn(max = 310.dp)
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                         if (message.fromVoice) {
-                            Text("🎙 语音识别", fontSize = 10.sp, color = NocColors.Emerald, fontWeight = FontWeight.Bold)
+                            Text("语音识别", fontSize = 10.sp, color = NocColors.Emerald, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(2.dp))
                         }
                         Text(
@@ -968,7 +867,7 @@ private fun ChatBubbleItem(
                                     color = NocColors.TextSecondary
                                 )
                                 if (message.isSaved) {
-                                    Text("✅ 已执行保存配置 (${message.saveCommand})", color = NocColors.Emerald, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text("已执行保存配置 (${message.saveCommand})", color = NocColors.Emerald, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 } else {
                                     Button(
                                         onClick = { onSaveConfig(message.saveCommand, message.id) },
@@ -1000,6 +899,7 @@ private fun EmbeddedProposalCard(
     val isCritical = proposal.lldpAnalysis.level == LldpRiskLevel.CRITICAL
     val borderColor = when {
         status == ProposalCardStatus.EXECUTED -> NocColors.Emerald
+        status == ProposalCardStatus.FAILED -> NocColors.Crimson
         status == ProposalCardStatus.CANCELLED -> NocColors.TextMuted
         isCritical -> NocColors.Crimson
         else -> NocColors.Cyan
@@ -1104,13 +1004,16 @@ private fun EmbeddedProposalCard(
                     }
                 }
                 ProposalCardStatus.EXECUTING -> {
-                    Text("⏳ 正在逐行下发至交换机...", color = NocColors.Amber, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("正在逐行下发至交换机...", color = NocColors.Amber, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
                 ProposalCardStatus.EXECUTED -> {
-                    Text("✅ 已确认并执行完成", color = NocColors.Emerald, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("已确认并执行完成", color = NocColors.Emerald, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                ProposalCardStatus.FAILED -> {
+                    Text("命令已下发，但核验或执行失败", color = NocColors.Crimson, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
                 ProposalCardStatus.CANCELLED -> {
-                    Text("⚪ 已取消（未执行）", color = NocColors.TextMuted, fontSize = 12.sp)
+                    Text("已取消（未执行）", color = NocColors.TextMuted, fontSize = 12.sp)
                 }
             }
         }
@@ -1128,13 +1031,13 @@ private fun PaneToggleChip(
     Surface(
         shape = RoundedCornerShape(8.dp),
         color = if (selected) NocColors.Cyan.copy(alpha = 0.2f) else Color.Transparent,
-        border = if (selected) BorderStroke(1.dp, NocColors.Cyan) else null,
+        
         modifier = modifier.clickable(onClick = onClick)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(vertical = 6.dp, horizontal = 8.dp)
+            modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp)
         ) {
             Icon(icon, null, tint = if (selected) NocColors.Cyan else NocColors.TextSecondary, modifier = Modifier.size(15.dp))
             Spacer(Modifier.width(5.dp))
@@ -1224,9 +1127,9 @@ private fun ConnectionResultBanner(
     when (connectionState) {
         is ConnectionState.Connected -> {
             val statusText = if (isInitializing) {
-                "✅ 串口已连接 (${connectionState.baudRate} 8N1)，正在自动识别交换机型号..."
+                "串口已连接 (${connectionState.baudRate} 8N1)，正在自动识别交换机型号..."
             } else {
-                "✅ 连接成功 · ${deviceContext.summaryLabel} (${connectionState.baudRate} 8N1)"
+                "连接成功 · ${deviceContext.summaryLabel} (${connectionState.baudRate} 8N1)"
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1260,7 +1163,7 @@ private fun ConnectionResultBanner(
             ) {
                 CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = NocColors.Amber)
                 Spacer(Modifier.width(8.dp))
-                Text("⏳ ${connectionState.label}", color = NocColors.Amber, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text("${connectionState.label}", color = NocColors.Amber, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             }
         }
         is ConnectionState.Error -> {
@@ -1294,7 +1197,7 @@ private fun ConnectionResultBanner(
                     .background(NocColors.SurfaceVariant)
                     .padding(horizontal = 10.dp, vertical = 5.dp)
             ) {
-                Text("⚪ 当前未连接交换机，点击右上角「连接交换机」开始接入", color = NocColors.TextSecondary, fontSize = 11.sp)
+                Text("当前未连接交换机，点击右上角「连接交换机」开始接入", color = NocColors.TextSecondary, fontSize = 11.sp)
             }
         }
     }

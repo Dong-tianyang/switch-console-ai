@@ -83,7 +83,7 @@ class ConsoleSessionManager(
                 _connectionState.value = st
             }
         }
-        rxCollectJob = scope.launch {
+        rxCollectJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             transport.incomingBytes.collect { bytes ->
                 handleIncomingBytes(bytes)
             }
@@ -187,7 +187,7 @@ class ConsoleSessionManager(
 
             val activePrompt = probeResp.detectedPrompt ?: prompt
 
-            if (activePrompt.mode == PromptMode.LOGIN || activePrompt.mode == PromptMode.PASSWORD) {
+            if (!PromptDetector.isCommandReadyPrompt(activePrompt)) {
                 _deviceContext.update {
                     it.copy(
                         promptMode = activePrompt.mode,
@@ -286,6 +286,11 @@ class ConsoleSessionManager(
             timedOut = false
         )
 
+        val mode = _deviceContext.value.promptMode
+        val confirming = command.equals("y", true) && mode == PromptMode.CONFIRM_PROMPT
+        if (command.isNotEmpty() && !confirming && !PromptDetector.isCommandReadyPrompt(mode)) {
+            return CommandResponse(command, "", null, "串口处于${mode.label}，已暂停发送", false)
+        }
         synchronized(captureLock) {
             captureBuffer.clear()
             captureRawBytes.clear()
@@ -351,20 +356,25 @@ class ConsoleSessionManager(
 
         val rawOutput = synchronized(captureLock) { captureBuffer.toString() }
         val cleaned = AnsiStripper.stripMoreArtifacts(AnsiStripper.clean(rawOutput)).trim()
+        if (command.endsWith("?") && timedOut) {
+            detected = PromptDetector.detect(cleaned)
+            timedOut = !PromptDetector.isCommandReadyPrompt(detected)
+        }
         val cliError = PromptDetector.detectCliError(cleaned)
+        if (timedOut) _deviceContext.update { it.copy(promptMode = PromptMode.UNKNOWN, rawPrompt = "") }
 
-        if (detected != null) {
+        detected?.let { prompt ->
             _deviceContext.update {
                 val inferredVendor = if (it.vendor == SwitchVendor.UNKNOWN) {
-                    VendorAdapter.guessVendorFromPrompt(detected.rawPrompt)
+                    VendorAdapter.guessVendorFromPrompt(prompt.rawPrompt)
                 } else {
                     it.vendor
                 }
                 it.copy(
                     vendor = inferredVendor,
-                    promptMode = detected.mode,
-                    rawPrompt = detected.rawPrompt,
-                    hostname = detected.hostname.ifBlank { it.hostname }
+                    promptMode = prompt.mode,
+                    rawPrompt = prompt.rawPrompt,
+                    hostname = prompt.hostname.ifBlank { it.hostname }
                 )
             }
         }
@@ -375,7 +385,7 @@ class ConsoleSessionManager(
                 vendor = _deviceContext.value.vendor.displayName,
                 category = AuditCategory.SERIAL_IO,
                 summary = "CLI: $command" + if (cliError != null) " [报错]" else "",
-                detail = cleaned.take(1500)
+                detail = ConsoleOutput.mask(cleaned).take(1500)
             )
         }
 
@@ -396,8 +406,10 @@ class ConsoleSessionManager(
             appendLine("串口未连接，无法发送命令。", TerminalLineType.WARNING)
             return
         }
-        appendLine("> $line", TerminalLineType.TX)
-        val payload = if (line.endsWith("?")) line else "$line\r\n"
+        val secret = _deviceContext.value.promptMode == PromptMode.PASSWORD
+        val display = if (secret || line.contains("password ", true)) "••••••" else line
+        appendLine("> $display", TerminalLineType.TX)
+        val payload = if (!secret && line.endsWith("?")) line else "$line\r\n"
         val res = transport.write(payload.toByteArray(Charsets.UTF_8))
         if (res.isFailure) {
             appendLine("发送失败: ${res.exceptionOrNull()?.message}", TerminalLineType.ERROR)
@@ -406,7 +418,7 @@ class ConsoleSessionManager(
                 deviceName = _deviceContext.value.hostname.ifBlank { "Console" },
                 vendor = _deviceContext.value.vendor.displayName,
                 category = AuditCategory.SERIAL_IO,
-                summary = "手动命令: $line"
+                summary = "手动命令: $display"
             )
         }
     }
@@ -456,10 +468,13 @@ class ConsoleSessionManager(
         }
         // Flush prompt-like tail immediately so interactive prompt is visible without trailing \n
         val tail = partialLine.toString()
-        val detectedTail = PromptDetector.detect(tail)
+        val tailPrompt = PromptDetector.detect(tail)
+        val detectedTail = tailPrompt ?: PromptDetector.detect(newLines.lastOrNull { it.isNotBlank() }.orEmpty())
         if (detectedTail != null) {
-            newLines.add(tail)
-            partialLine.clear()
+            if (tailPrompt != null) {
+                newLines.add(tail)
+                partialLine.clear()
+            }
             _deviceContext.update {
                 val inferredVendor = if (it.vendor == SwitchVendor.UNKNOWN) {
                     VendorAdapter.guessVendorFromPrompt(detectedTail.rawPrompt)

@@ -123,7 +123,7 @@ enum class ChatRole {
 }
 
 enum class ProposalCardStatus {
-    PENDING, EXECUTING, EXECUTED, CANCELLED
+    PENDING, EXECUTING, EXECUTED, FAILED, CANCELLED
 }
 
 data class ChatMessage(

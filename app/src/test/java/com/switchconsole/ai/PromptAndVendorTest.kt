@@ -5,6 +5,7 @@ import com.switchconsole.ai.model.SwitchVendor
 import com.switchconsole.ai.serial.PromptDetector
 import com.switchconsole.ai.serial.VendorAdapter
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -28,7 +29,10 @@ class PromptAndVendorTest {
         assertEquals(PromptMode.CONFIRM_PROMPT, confirm?.mode)
 
         val consoleVerify = VendorAdapter.verifyInterfaceCommands(SwitchVendor.HUAWEI, "Console 0")
-        assertEquals(listOf("display current-configuration configuration user-interface"), consoleVerify)
+        assertEquals(listOf("display current-configuration section user-interface"), consoleVerify)
+        assertFalse(PromptDetector.isCommandReadyPrompt(PromptMode.PASSWORD))
+        assertFalse(PromptDetector.isCommandReadyPrompt(PromptMode.LOGIN))
+        assertTrue(PromptDetector.isCommandReadyPrompt(PromptMode.USER_EXEC))
 
         val zteV3 = PromptDetector.detect("ZXR10-5950(config-swvlan)#")
         assertEquals(PromptMode.CONFIG, zteV3?.mode)

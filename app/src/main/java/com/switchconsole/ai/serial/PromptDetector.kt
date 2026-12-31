@@ -74,6 +74,12 @@ object PromptDetector {
         val cleaned = AnsiStripper.clean(text)
         val tailLines = cleaned.lines().reversed().firstOrNull { it.isNotBlank() }?.trim() ?: return null
 
+        if (tailLines.contains("Please Press ENTER", true) || tailLines.contains("con0 is available", true)) {
+            return DetectedPrompt(PromptMode.LOGIN, "", tailLines)
+        }
+        if (tailLines.contains("Please input the file name", true) || tailLines.endsWith("[vrpcfg.zip]:", true)) {
+            return DetectedPrompt(PromptMode.UNKNOWN, "", tailLines)
+        }
         if (PAGER_REGEX.containsMatchIn(tailLines)) {
             return DetectedPrompt(PromptMode.MORE_PAGER, "", tailLines)
         }
@@ -107,8 +113,11 @@ object PromptDetector {
     }
 
     fun isCommandReadyPrompt(detected: DetectedPrompt?): Boolean {
-        if (detected == null) return false
-        return detected.mode in setOf(
+        return detected?.let { isCommandReadyPrompt(it.mode) } ?: false
+    }
+
+    fun isCommandReadyPrompt(mode: PromptMode): Boolean {
+        return mode in setOf(
             PromptMode.USER_EXEC,
             PromptMode.PRIVILEGED_EXEC,
             PromptMode.CONFIG

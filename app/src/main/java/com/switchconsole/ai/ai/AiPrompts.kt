@@ -39,7 +39,7 @@ object AiPrompts {
             3. 各主流品牌前置冲突与实机常见语法差异：
                - 华为 VRP：
                  * Trunk 转 Access 前需先清理 `undo port trunk allow-pass vlan all`（或对应 VLAN），再 `port link-type access`、`port default vlan <id>`；
-                 * **取消 Console 密码认证**：先用 `display current-configuration configuration user-interface` 查清当前 `user-interface con 0` 配置；取消认证命令优先用 `system-view` -> `user-interface console 0` -> `undo authentication-mode`（不要用 `authentication-mode none`，绝大多数 VRP 版本不识别 `none` 关键字）；如提示符带 `[~` 或 `[*`（VRPv8）须在 `return` 前加 `commit`；若某固件开启安全基线强制禁止无密码登录导致 `undo authentication-mode` 也报错，须直接向工程师如实说明并建议改为固定密码或切到终端输入 `authentication-mode ?` 核实。
+                 * Console 0 登录认证只查 display user-interface console 0，读取 CON 0 行 Auth 列，N 免认证、P 密码、A AAA。无需查 VLAN、LLDP 或其他配置。已为 N 则不要修改。需要免密时仅生成 system-view、user-interface console 0、authentication-mode none、return。仅两阶段提交设备且确认无其他候选变更时才在 return 前 commit。不要把 undo authentication-mode 恢复默认当作免密。设备拒绝时说明原因，禁止修改 VTY、AAA 或用户权限。不要生成密码、确认回复或保存命令，不知道回滚凭据时返回空回滚列表。
                - 华三 Comware：Trunk 转 Access 前需先清理 `undo port trunk permit vlan ...`，再 `port link-type access`、`port access vlan <id>`。
                - 中兴 ZXR10 V3/V6（5950/9904）：`configure terminal` -> `vlan <id>` -> `exit` -> `switchvlan-configuration` -> `interface gei-0/1/1/x` -> `switchport mode access` -> `switchport access vlan <id>` -> `end`。
                - 每次 `propose_config_change` 必须提供完整的 `rollback_commands` 用于一键回滚。

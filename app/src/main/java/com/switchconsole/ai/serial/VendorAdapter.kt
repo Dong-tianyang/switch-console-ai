@@ -68,7 +68,8 @@ object VendorAdapter {
             lower.contains("aux")
         if (isUserInterface) {
             return when (vendor) {
-                SwitchVendor.HUAWEI, SwitchVendor.H3C -> listOf("display current-configuration configuration user-interface")
+                SwitchVendor.HUAWEI -> listOf("display current-configuration section user-interface")
+                SwitchVendor.H3C -> listOf("display current-configuration configuration user-interface")
                 SwitchVendor.ZTE_V3, SwitchVendor.ZTE_V2 -> listOf("show running-config")
                 else -> listOf("show running-config | section line")
             }

@@ -16,6 +16,9 @@ import com.switchconsole.ai.model.ReconTraceStep
 import com.switchconsole.ai.model.TerminalLineType
 import com.switchconsole.ai.safety.SafetyGuard
 import com.switchconsole.ai.serial.ConsoleSessionManager
+import com.switchconsole.ai.serial.PromptDetector
+import com.switchconsole.ai.serial.ConsoleOutput
+import com.switchconsole.ai.model.PromptMode
 import com.switchconsole.ai.serial.VendorAdapter
 import com.switchconsole.ai.storage.AuditLogRepository
 import com.switchconsole.ai.storage.SnapshotRepository
@@ -46,7 +49,7 @@ class AiOrchestrator(
         listOf(
             ChatMessage(
                 role = ChatRole.ASSISTANT,
-                text = "你好！我是你的交换机运维 AI 助手。\n你可以按住下方按钮语音告诉我你想查什么或改什么——我会先和你确认现状与意图，再生成命令行让你审核确认，绝不会擅自下发配置。"
+                text = "可以查询设备状态，也可以输入配置需求。变更命令会先交给你确认。"
             )
         )
     )
@@ -90,6 +93,16 @@ class AiOrchestrator(
         _phase.value = AiWorkflowPhase.Listening(partialText = partialText, rmsDb = rmsDb)
     }
 
+    /** Avoid sending AI-generated CLI commands while the serial console is at a login or other non-CLI prompt. */
+    private fun commandPromptBlockMessage(): String? {
+        if (sessionManager.connectionState.value !is ConnectionState.Connected) return "请先连接交换机。"
+        val device = sessionManager.deviceContext.value
+        if (PromptDetector.isCommandReadyPrompt(device.promptMode)) return null
+
+        val currentPrompt = device.promptMode.label
+        return "当前状态为 $currentPrompt，助手没有发送命令。请在终端完成交互后重新探测。"
+    }
+
     /**
      * 发送一条自然语言对话消息（来自语音转文字或手动输入），保留多轮上下文进行探讨与确认。
      */
@@ -117,6 +130,12 @@ class AiOrchestrator(
             category = AuditCategory.VOICE_INPUT,
             summary = "对话输入: $text"
         )
+
+        commandPromptBlockMessage()?.let { message ->
+            appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = message, isError = true))
+            _phase.value = AiWorkflowPhase.Error(message)
+            return
+        }
 
         // 1. Voice/text rollback trigger
         if (isRollbackIntent(text)) {
@@ -251,9 +270,9 @@ class AiOrchestrator(
             _phase.value = AiWorkflowPhase.ReconRunning(
                 utterance = utterance,
                 statusText = when {
-                    isCorrection -> "DeepSeek 正在生成修正方案（第 $turn 轮）..."
-                    forceConverge -> "DeepSeek 正在汇总结论与方案..."
-                    else -> "DeepSeek 正在思考与侦察（第 $turn 轮）..."
+                    isCorrection -> "正在分析报错（第 $turn 轮）..."
+                    forceConverge -> "正在整理结果..."
+                    else -> "正在查询设备（第 $turn 轮）..."
                 },
                 steps = lastReconSteps.toList()
             )
@@ -312,6 +331,12 @@ class AiOrchestrator(
                         val cmd = call.argumentsJson.optString("command", "").trim()
                         val purpose = call.argumentsJson.optString("purpose", "侦察现网信息")
 
+                        commandPromptBlockMessage()?.let { message ->
+                            appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = message, isError = true))
+                            _phase.value = AiWorkflowPhase.Error(message)
+                            return
+                        }
+
                         val safety = SafetyGuard.validateReadOnlyCommand(cmd)
                         val toolOutput: String
                         if (!safety.allowed) {
@@ -337,21 +362,27 @@ class AiOrchestrator(
                                 steps = lastReconSteps.toList()
                             )
                             val cmdResp = sessionManager.executeCommand(cmd, timeoutMs = 5000L, autoHandlePager = true)
-                            val rawOutput = cmdResp.output.ifBlank { "(无回显)" }.take(3500)
+                            if (cmdResp.timedOut || !PromptDetector.isCommandReadyPrompt(cmdResp.detectedPrompt)) {
+                                closeRemainingToolCalls("SESSION_NOT_READY")
+                                stop("查询中断，请检查终端提示并重新探测。")
+                                return
+                            }
+                            val rawOutput = cmdResp.output.ifBlank { "(无回显)" }
+                            val safeOutput = ConsoleOutput.mask(rawOutput).take(3500)
                             if (cmdResp.cliError != null) {
                                 consecutiveReconFailures++
-                                toolOutput = "$rawOutput\n提示：该只读命令在当前视图报错，请勿重复试探；请直接调用 propose_config_change 给出修正方案或直接用中文回复。"
+                                toolOutput = "$safeOutput\n提示：该只读命令在当前视图报错，请勿重复试探；请直接调用 propose_config_change 给出修正方案或直接用中文回复。"
                             } else {
                                 consecutiveReconFailures = 0
-                                toolOutput = rawOutput
+                                toolOutput = safeOutput
                             }
                             if (cmd.contains("lldp", ignoreCase = true) || cmd.contains("cdp", ignoreCase = true)) {
-                                collectedLldpOutputs.appendLine(rawOutput)
+                                collectedLldpOutputs.appendLine(safeOutput)
                             }
                             lastReconSteps.add(
                                 ReconTraceStep(
                                     command = cmd,
-                                    outputPreview = rawOutput.lines().take(3).joinToString(" | ").take(140),
+                                    outputPreview = safeOutput.lines().take(3).joinToString(" | ").take(140),
                                     isError = cmdResp.cliError != null
                                 )
                             )
@@ -360,7 +391,7 @@ class AiOrchestrator(
                                 vendor = device.vendor.displayName,
                                 category = AuditCategory.AI_RECON,
                                 summary = "只读侦察: $cmd ($purpose)",
-                                detail = rawOutput.take(1200)
+                                detail = safeOutput.take(1200)
                             )
                         }
 
@@ -401,6 +432,11 @@ class AiOrchestrator(
                     }
 
                     "propose_config_change" -> {
+                        commandPromptBlockMessage()?.let { message ->
+                            appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = message, isError = true))
+                            _phase.value = AiWorkflowPhase.Error(message)
+                            return
+                        }
                         val targetIntf = call.argumentsJson.optString("target_interface", "目标端口")
                         val currentCfg = call.argumentsJson.optString("current_port_config", "（未采集到当前配置）")
                         val lldpHint = call.argumentsJson.optString("lldp_warning", "")
@@ -600,6 +636,20 @@ class AiOrchestrator(
             return
         }
 
+        if (sessionManager.connectionState.value !is ConnectionState.Connected) {
+            val message = "交换机串口已断开，变更命令未发送。重新连接并确认提示符后再试。"
+            updateProposalStatus(proposal.id, ProposalCardStatus.CANCELLED)
+            appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = message, isError = true))
+            _phase.value = AiWorkflowPhase.Error(message)
+            return
+        }
+        commandPromptBlockMessage()?.let { message ->
+            updateProposalStatus(proposal.id, ProposalCardStatus.CANCELLED)
+            appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = message, isError = true))
+            _phase.value = AiWorkflowPhase.Error(message)
+            return
+        }
+
         updateProposalStatus(proposal.id, ProposalCardStatus.EXECUTING)
 
         // Normalize view before starting config commands: if switch is ALREADY inside [HUAWEI] / [H3C] / (config)#
@@ -634,6 +684,16 @@ class AiOrchestrator(
 
         val executed = mutableListOf<String>()
         for ((idx, cmd) in cleanCommands.withIndex()) {
+            commandPromptBlockMessage()?.let { message ->
+                updateProposalStatus(
+                    proposal.id,
+                    if (executed.isEmpty()) ProposalCardStatus.CANCELLED else ProposalCardStatus.FAILED
+                )
+                sessionManager.appendLine("$message 后续命令已停止。", TerminalLineType.ERROR)
+                appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = message, isError = true))
+                _phase.value = AiWorkflowPhase.Error(message)
+                return
+            }
             _phase.value = AiWorkflowPhase.Executing(
                 proposal = proposal,
                 currentIndex = idx + 1,
@@ -650,9 +710,14 @@ class AiOrchestrator(
                 sessionManager.appendLine("检测到交换机交互确认提示 [Y/N]，已按用户确认自动发送 Y...", TerminalLineType.SYSTEM)
                 resp = sessionManager.executeCommand("y", timeoutMs = 4500L, autoHandlePager = true)
             }
-            if (resp.cliError != null) {
-                val errMsg = resp.cliError
-                updateProposalStatus(proposal.id, ProposalCardStatus.CANCELLED)
+            if (resp.timedOut || !PromptDetector.isCommandReadyPrompt(resp.detectedPrompt)) {
+                updateProposalStatus(proposal.id, ProposalCardStatus.FAILED)
+                stop("第 ${idx + 1} 步没有返回命令提示符。后续命令已停止，请查看终端。")
+                return
+            }
+            val errMsg = resp.cliError
+            if (errMsg != null) {
+                updateProposalStatus(proposal.id, ProposalCardStatus.FAILED)
                 sessionManager.appendLine(
                     "【报错中止】命令 '$cmd' 执行失败: $errMsg（已立即停止后续命令）",
                     TerminalLineType.ERROR
@@ -662,7 +727,7 @@ class AiOrchestrator(
                     vendor = device.vendor.displayName,
                     category = AuditCategory.EXECUTION,
                     summary = "配置执行报错中止: $cmd",
-                    detail = "已执行:\n${executed.joinToString("\n")}\n失败命令: $cmd\n设备回显:\n${resp.output}"
+                    detail = "已执行:\n${executed.joinToString("\n")}\n失败命令: $cmd\n设备回显:\n${ConsoleOutput.mask(resp.output)}"
                 )
 
                 VendorAdapter.exitToExecCommand(device.vendor, sessionManager.deviceContext.value.promptMode)?.let {
@@ -692,24 +757,81 @@ class AiOrchestrator(
                 }
                 return
             }
+            commandPromptBlockMessage()?.let { message ->
+                updateProposalStatus(proposal.id, ProposalCardStatus.FAILED)
+                sessionManager.appendLine("$message 后续命令已停止。", TerminalLineType.ERROR)
+                appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = message, isError = true))
+                _phase.value = AiWorkflowPhase.Error(message)
+                return
+            }
             executed.add(cmd)
         }
 
+        commandPromptBlockMessage()?.let { message ->
+            updateProposalStatus(proposal.id, ProposalCardStatus.FAILED)
+            appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = message, isError = true))
+            _phase.value = AiWorkflowPhase.Error(message)
+            return
+        }
+        if (sessionManager.connectionState.value !is ConnectionState.Connected) {
+            val message = "交换机串口已断开，配置命令已下发但未完成核验。请重新连接后检查当前配置。"
+            updateProposalStatus(proposal.id, ProposalCardStatus.FAILED)
+            appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = message, isError = true))
+            _phase.value = AiWorkflowPhase.Error(message)
+            return
+        }
         VendorAdapter.exitToExecCommand(device.vendor, sessionManager.deviceContext.value.promptMode)?.let {
             sessionManager.executeCommand(it, timeoutMs = 2500L, autoHandlePager = false)
         }
 
         _phase.value = AiWorkflowPhase.Verifying(proposal.targetInterface)
         val verifyOutputs = StringBuilder()
-        val verifyCmds = VendorAdapter.verifyInterfaceCommands(device.vendor, proposal.targetInterface)
+        val verifyErrors = mutableListOf<String>()
+        val consoleChange = device.vendor == com.switchconsole.ai.model.SwitchVendor.HUAWEI &&
+            executed.any { it.matches(Regex("""(?i)user-interface\s+con(?:sole)?\s*0""")) }
+        val verifyCmds = if (consoleChange) listOf("display user-interface console 0")
+            else VendorAdapter.verifyInterfaceCommands(device.vendor, proposal.targetInterface)
         for (vCmd in verifyCmds) {
+            if (sessionManager.connectionState.value !is ConnectionState.Connected) {
+                verifyErrors.add("串口已断开")
+                break
+            }
+            commandPromptBlockMessage()?.let(verifyErrors::add)
+            if (verifyErrors.isNotEmpty()) break
             val vr = sessionManager.executeCommand(vCmd, timeoutMs = 4500L, autoHandlePager = true)
             verifyOutputs.appendLine(">>> $vCmd")
             verifyOutputs.appendLine(vr.output)
+            if (vr.cliError != null) {
+                verifyErrors.add("$vCmd: ${vr.cliError}")
+            } else if (vr.timedOut) {
+                verifyErrors.add("$vCmd: 等待交换机回显超时")
+            } else if (!PromptDetector.isCommandReadyPrompt(vr.detectedPrompt)) {
+                verifyErrors.add("$vCmd: 未检测到可执行提示符，状态为 ${vr.detectedPrompt?.rawPrompt ?: "未知"}")
+            }
         }
 
-        val verifyText = verifyOutputs.toString().trim()
-        val linkStatus = extractPortStateSummary(verifyText)
+        val rawVerifyText = verifyOutputs.toString().trim()
+        val auth = ConsoleOutput.consoleAuth(rawVerifyText)
+        val removingAuth = executed.any { it.equals("undo authentication-mode", true) || it.equals("authentication-mode none", true) }
+        if (consoleChange && removingAuth && auth != "none") {
+            verifyErrors.add("Console 0 的认证配置仍存在，或回显中没有可核对的 Console 0 配置")
+        }
+        val verifyText = ConsoleOutput.mask(rawVerifyText)
+        if (verifyErrors.isNotEmpty()) {
+            val message = "配置命令已下发（${executed.size} 条），但核验失败，不能确认改动是否生效：${verifyErrors.joinToString("；")}。未报告成功，也未提供保存操作。"
+            updateProposalStatus(proposal.id, ProposalCardStatus.FAILED)
+            appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = message, isError = true))
+            auditLogger?.log(
+                deviceName = deviceName,
+                vendor = device.vendor.displayName,
+                category = AuditCategory.EXECUTION,
+                summary = "配置命令已下发，但核验失败",
+                detail = "下发命令:\n${executed.joinToString("\n")}\n\n核验错误:\n${verifyErrors.joinToString("\n")}\n\n核验回显:\n${verifyText.take(1500)}"
+            )
+            _phase.value = AiWorkflowPhase.Error(message)
+            return
+        }
+        val linkStatus = if (consoleChange) "Console 0 认证模式 " + (auth ?: "未识别") else extractPortStateSummary(verifyText)
         val summary = buildString {
             appendLine("${if (proposal.isRollback) "回滚" else "配置修改"}已成功执行（共 ${executed.size} 条命令）。")
             appendLine("目标端口：${proposal.targetInterface}")
@@ -755,22 +877,37 @@ class AiOrchestrator(
 
     suspend fun executeSaveConfiguration(saveCommand: String, messageId: String? = null, onSpeak: (String) -> Unit = {}) {
         val device = sessionManager.deviceContext.value
+        if (sessionManager.connectionState.value !is ConnectionState.Connected) {
+            val message = "交换机串口已断开，未发送保存命令。重新连接并确认提示符后再试。"
+            appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = message, isError = true))
+            _phase.value = AiWorkflowPhase.Error(message)
+            return
+        }
+        commandPromptBlockMessage()?.let { message ->
+            appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = message, isError = true))
+            _phase.value = AiWorkflowPhase.Error(message)
+            return
+        }
         VendorAdapter.exitToExecCommand(device.vendor, device.promptMode)?.let {
             sessionManager.executeCommand(it, timeoutMs = 2500L, autoHandlePager = false)
         }
         var usedCmd = saveCommand
         var resp = sessionManager.executeCommand(saveCommand, timeoutMs = 8000L, autoHandlePager = false)
-        if (resp.cliError != null && saveCommand.equals("save force", ignoreCase = true)) {
+        if (resp.cliError != null && PromptDetector.isCommandReadyPrompt(resp.detectedPrompt) && saveCommand.equals("save force", ignoreCase = true)) {
             usedCmd = "save"
             resp = sessionManager.executeCommand("save", timeoutMs = 8000L, autoHandlePager = false)
         }
-        var confirms = 0
-        while ((resp.detectedPrompt?.mode == com.switchconsole.ai.model.PromptMode.CONFIRM_PROMPT ||
-                resp.output.contains("[Y/N]", ignoreCase = true) ||
-                resp.output.contains("(y/n)", ignoreCase = true)) && confirms < 2
-        ) {
-            confirms++
-            resp = sessionManager.executeCommand("y", timeoutMs = 8000L, autoHandlePager = false)
+        if (resp.cliError == null && !resp.timedOut && resp.detectedPrompt?.mode == PromptMode.CONFIRM_PROMPT &&
+            resp.output.contains("save", true)) {
+            resp = sessionManager.executeCommand("y", timeoutMs = 12000L, autoHandlePager = false)
+        }
+        if (resp.detectedPrompt?.rawPrompt?.endsWith("[vrpcfg.zip]:", true) == true) {
+            resp = sessionManager.executeCommand("", timeoutMs = 15000L, autoHandlePager = false)
+        }
+        val saved = Regex("(?i)saved? successfully|successfully saved|save.*succeed|default configuration.*success|\\[OK]").containsMatchIn(resp.output)
+        if (!saved || resp.timedOut || resp.cliError != null || !PromptDetector.isCommandReadyPrompt(resp.detectedPrompt)) {
+            stop("没有收到保存成功的回显，请检查终端。")
+            return
         }
         if (messageId != null) {
             _chatMessages.update { list ->
@@ -801,9 +938,9 @@ class AiOrchestrator(
             appendLine("已成功执行的命令：${executed.ifEmpty { listOf("无") }.joinToString(" ; ")}")
             appendLine("报错的命令：$failedCommand")
             appendLine("交换机原始报错回显：")
-            appendLine(rawSwitchOutput.take(1000))
+            appendLine(ConsoleOutput.mask(rawSwitchOutput).take(1000))
             appendLine()
-            appendLine("请分析报错原因（例如华为/华三 Trunk 转 Access 需先 undo port trunk allow-pass/permit vlan；华为取消 Console 密码使用 `undo authentication-mode` 而非 `authentication-mode none`；VLAN 未创建等）。不要反复试探无法在用户视图执行的子视图命令，请直接调用 `propose_config_change` 给出修正后的完整命令方案（或若设备固件策略禁止该操作，直接中文说明原因）。")
+            appendLine("请分析报错原因（例如华为/华三 Trunk 转 Access 需先 undo port trunk allow-pass/permit vlan；Console 恢复默认不等同免密，若设备拒绝免认证请停止并说明原因；VLAN 未创建等）。不要反复试探无法在用户视图执行的子视图命令，请直接调用 `propose_config_change` 给出修正后的完整命令方案（或若设备固件策略禁止该操作，直接中文说明原因）。")
         }
         activeConversation.put(
             JSONObject()
@@ -815,8 +952,13 @@ class AiOrchestrator(
             llmConfig = llmConfig,
             onSpeak = onSpeak,
             isCorrection = true,
-            previousError = "命令 `$failedCommand` 报错：${rawSwitchOutput.lines().firstOrNull { it.contains("Error", true) || it.contains("%") } ?: rawSwitchOutput.take(160)}"
+            previousError = "命令 `$failedCommand` 报错：${ConsoleOutput.mask(rawSwitchOutput).let { safeOutput -> safeOutput.lines().firstOrNull { it.contains("Error", true) || it.contains("%") } ?: safeOutput.take(160) }}"
         )
+    }
+
+    private fun stop(reason: String) {
+        appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = reason, isError = true))
+        _phase.value = AiWorkflowPhase.Error(reason)
     }
 
     private fun appendChat(msg: ChatMessage) {

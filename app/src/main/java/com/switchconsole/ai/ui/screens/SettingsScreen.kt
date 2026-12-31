@@ -87,7 +87,7 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "AI 模型、语音与串口设置",
+            text = "设置",
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
             color = NocColors.TextPrimary
@@ -101,7 +101,7 @@ fun SettingsScreen(
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "DeepSeek 模型配置（走手机 4G/5G 流量）",
+                    text = "对话服务",
                     color = NocColors.Cyan,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp
@@ -166,7 +166,7 @@ fun SettingsScreen(
                     Text(
                         text = testStatus,
                         fontSize = 12.sp,
-                        color = if (testStatus.startsWith("✅")) NocColors.Emerald else NocColors.Amber
+                        color = if (testStatus.startsWith("")) NocColors.Emerald else NocColors.Amber
                     )
                 }
 
@@ -195,13 +195,13 @@ fun SettingsScreen(
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "微信式按住说话 · 云端语音转文字（强烈推荐小米 15 开启）",
+                    text = "语音识别",
                     color = NocColors.Purple,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp
                 )
                 Text(
-                    text = "国行小米 HyperOS 内置系统语音常报 code=2。配置硅基流动（siliconflow.cn 免费 SenseVoiceSmall）后，按住说话实时波形录音并秒转中文，彻底不报错！",
+                    text = "填写密钥后，录音将发送到所选语音服务。留空使用系统识别。",
                     color = NocColors.TextSecondary,
                     fontSize = 11.sp,
                     lineHeight = 16.sp
@@ -339,7 +339,7 @@ fun SettingsScreen(
                         fontSize = 12.sp
                     )
                     Text(
-                        text = "USB OTG Host：${if (compatReport.supportsUsbHost) "✅ 支持" else "⚠️ 系统未声明（请检查 OTG 开关）"}  |  系统语音引擎：${if (compatReport.inlineSpeechAvailable || compatReport.speechServicesCount > 0) "✅ 可用" else "⚠️ 走弹窗/输入法语音兜底"}",
+                        text = "USB OTG Host：${if (compatReport.supportsUsbHost) "支持" else "系统未声明（请检查 OTG 开关）"}  |  系统语音引擎：${if (compatReport.inlineSpeechAvailable || compatReport.speechServicesCount > 0) "可用" else "走弹窗/输入法语音兜底"}",
                         color = NocColors.TextSecondary,
                         fontSize = 11.sp
                     )
