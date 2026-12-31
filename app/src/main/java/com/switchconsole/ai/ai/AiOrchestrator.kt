@@ -640,7 +640,16 @@ class AiOrchestrator(
                 total = cleanCommands.size,
                 currentCommand = cmd
             )
-            val resp = sessionManager.executeCommand(cmd, timeoutMs = 4500L, autoHandlePager = true)
+            var resp = sessionManager.executeCommand(cmd, timeoutMs = 4500L, autoHandlePager = true)
+            var confirmTries = 0
+            while (resp.cliError == null &&
+                resp.detectedPrompt?.mode == com.switchconsole.ai.model.PromptMode.CONFIRM_PROMPT &&
+                confirmTries < 2
+            ) {
+                confirmTries++
+                sessionManager.appendLine("检测到交换机交互确认提示 [Y/N]，已按用户确认自动发送 Y...", TerminalLineType.SYSTEM)
+                resp = sessionManager.executeCommand("y", timeoutMs = 4500L, autoHandlePager = true)
+            }
             if (resp.cliError != null) {
                 val errMsg = resp.cliError
                 updateProposalStatus(proposal.id, ProposalCardStatus.CANCELLED)
@@ -746,21 +755,34 @@ class AiOrchestrator(
 
     suspend fun executeSaveConfiguration(saveCommand: String, messageId: String? = null, onSpeak: (String) -> Unit = {}) {
         val device = sessionManager.deviceContext.value
-        val resp = sessionManager.executeCommand(saveCommand, timeoutMs = 8000L, autoHandlePager = false)
-        if (resp.output.contains("[Y/N]", ignoreCase = true) || resp.output.contains("(y/n)", ignoreCase = true)) {
-            sessionManager.executeCommand("y", timeoutMs = 8000L, autoHandlePager = false)
+        VendorAdapter.exitToExecCommand(device.vendor, device.promptMode)?.let {
+            sessionManager.executeCommand(it, timeoutMs = 2500L, autoHandlePager = false)
+        }
+        var usedCmd = saveCommand
+        var resp = sessionManager.executeCommand(saveCommand, timeoutMs = 8000L, autoHandlePager = false)
+        if (resp.cliError != null && saveCommand.equals("save force", ignoreCase = true)) {
+            usedCmd = "save"
+            resp = sessionManager.executeCommand("save", timeoutMs = 8000L, autoHandlePager = false)
+        }
+        var confirms = 0
+        while ((resp.detectedPrompt?.mode == com.switchconsole.ai.model.PromptMode.CONFIRM_PROMPT ||
+                resp.output.contains("[Y/N]", ignoreCase = true) ||
+                resp.output.contains("(y/n)", ignoreCase = true)) && confirms < 2
+        ) {
+            confirms++
+            resp = sessionManager.executeCommand("y", timeoutMs = 8000L, autoHandlePager = false)
         }
         if (messageId != null) {
             _chatMessages.update { list ->
                 list.map { if (it.id == messageId) it.copy(isSaved = true) else it }
             }
         }
-        appendChat(ChatMessage(role = ChatRole.SYSTEM, text = "✅ 已执行保存配置（$saveCommand）。"))
+        appendChat(ChatMessage(role = ChatRole.SYSTEM, text = "✅ 已执行保存配置（$usedCmd）。"))
         auditLogger?.log(
             deviceName = device.hostname.ifBlank { device.model },
             vendor = device.vendor.displayName,
             category = AuditCategory.EXECUTION,
-            summary = "已执行保存配置: $saveCommand"
+            summary = "已执行保存配置: $usedCmd"
         )
         onSpeak("交换机配置已保存。")
         _phase.value = AiWorkflowPhase.Idle
@@ -781,7 +803,7 @@ class AiOrchestrator(
             appendLine("交换机原始报错回显：")
             appendLine(rawSwitchOutput.take(1000))
             appendLine()
-            appendLine("请分析报错原因（例如华为/华三 Trunk 转 Access 需先 undo port trunk allow-pass/permit vlan，或 VLAN 未创建），必要时先用 `run_readonly_command` 探测，然后调用 `propose_config_change` 给出修正后的完整命令方案重新请求用户确认。")
+            appendLine("请分析报错原因（例如华为/华三 Trunk 转 Access 需先 undo port trunk allow-pass/permit vlan；华为取消 Console 密码使用 `undo authentication-mode` 而非 `authentication-mode none`；VLAN 未创建等）。不要反复试探无法在用户视图执行的子视图命令，请直接调用 `propose_config_change` 给出修正后的完整命令方案（或若设备固件策略禁止该操作，直接中文说明原因）。")
         }
         activeConversation.put(
             JSONObject()

@@ -59,23 +59,38 @@ object VendorAdapter {
         }
     }
 
-    fun verifyInterfaceCommands(vendor: SwitchVendor, interfaceName: String): List<String> = when (vendor) {
-        SwitchVendor.HUAWEI, SwitchVendor.H3C -> listOf(
-            "display current-configuration interface $interfaceName",
-            "display interface $interfaceName"
-        )
-        SwitchVendor.ZTE_V3 -> listOf(
-            "show running-config-interface $interfaceName",
-            "show interface $interfaceName"
-        )
-        SwitchVendor.ZTE_V2 -> listOf(
-            "show running-config",
-            "show vlan"
-        )
-        SwitchVendor.CISCO, SwitchVendor.RUIJIE, SwitchVendor.GENERIC, SwitchVendor.UNKNOWN -> listOf(
-            "show running-config interface $interfaceName",
-            "show interface $interfaceName"
-        )
+    fun verifyInterfaceCommands(vendor: SwitchVendor, interfaceName: String): List<String> {
+        val lower = interfaceName.lowercase()
+        val isUserInterface = lower.contains("console") ||
+            Regex("\\bcon\\s*0\\b").containsMatchIn(lower) ||
+            lower.contains("user-interface") ||
+            lower.contains("vty") ||
+            lower.contains("aux")
+        if (isUserInterface) {
+            return when (vendor) {
+                SwitchVendor.HUAWEI, SwitchVendor.H3C -> listOf("display current-configuration configuration user-interface")
+                SwitchVendor.ZTE_V3, SwitchVendor.ZTE_V2 -> listOf("show running-config")
+                else -> listOf("show running-config | section line")
+            }
+        }
+        return when (vendor) {
+            SwitchVendor.HUAWEI, SwitchVendor.H3C -> listOf(
+                "display current-configuration interface $interfaceName",
+                "display interface $interfaceName"
+            )
+            SwitchVendor.ZTE_V3 -> listOf(
+                "show running-config-interface $interfaceName",
+                "show interface $interfaceName"
+            )
+            SwitchVendor.ZTE_V2 -> listOf(
+                "show running-config",
+                "show vlan"
+            )
+            SwitchVendor.CISCO, SwitchVendor.RUIJIE, SwitchVendor.GENERIC, SwitchVendor.UNKNOWN -> listOf(
+                "show running-config interface $interfaceName",
+                "show interface $interfaceName"
+            )
+        }
     }
 
     fun fingerprint(

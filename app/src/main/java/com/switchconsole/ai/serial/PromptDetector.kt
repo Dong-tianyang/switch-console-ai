@@ -34,8 +34,8 @@ object PromptDetector {
 
     // <HUAWEI> or <H3C-S5130S>
     private val VRP_USER_REGEX = Regex("^<([A-Za-z0-9_.-]{1,48})>\\s*$")
-    // [HUAWEI] or [HUAWEI-GigabitEthernet0/0/1] or [~HUAWEI]
-    private val VRP_CONFIG_REGEX = Regex("^\\[~?([A-Za-z0-9_./:-]{1,64})]\\s*$")
+    // [HUAWEI] or [HUAWEI-GigabitEthernet0/0/1] or [~HUAWEI] or [*HUAWEI-ui-console0]
+    private val VRP_CONFIG_REGEX = Regex("^\\[[~*]?([A-Za-z0-9_./:-]{1,64})]\\s*$")
     // ZXR10(config)# or Switch(config-if)# or ZXR10-2928E(cfg)#
     private val CISCO_CONFIG_REGEX = Regex("^([A-Za-z0-9_.-]{1,48})\\([^)]{1,48}\\)#\\s*$")
     // Switch# or ZXR10-5950# or Ruijie#

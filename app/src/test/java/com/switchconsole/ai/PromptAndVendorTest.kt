@@ -21,6 +21,15 @@ class PromptAndVendorTest {
         val hwCfg = PromptDetector.detect("[HUAWEI-S5735-GigabitEthernet0/0/1]")
         assertEquals(PromptMode.CONFIG, hwCfg?.mode)
 
+        val hwV8 = PromptDetector.detect("[*HUAWEI-ui-console0]")
+        assertEquals(PromptMode.CONFIG, hwV8?.mode)
+
+        val confirm = PromptDetector.detect("Warning: Changing authentication mode to none is insecure. Continue? [Y/N]:")
+        assertEquals(PromptMode.CONFIRM_PROMPT, confirm?.mode)
+
+        val consoleVerify = VendorAdapter.verifyInterfaceCommands(SwitchVendor.HUAWEI, "Console 0")
+        assertEquals(listOf("display current-configuration configuration user-interface"), consoleVerify)
+
         val zteV3 = PromptDetector.detect("ZXR10-5950(config-swvlan)#")
         assertEquals(PromptMode.CONFIG, zteV3?.mode)
 
