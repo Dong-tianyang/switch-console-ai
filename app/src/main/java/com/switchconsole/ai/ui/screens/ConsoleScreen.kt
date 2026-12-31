@@ -34,6 +34,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.Cable
 import androidx.compose.material.icons.filled.CheckCircle
@@ -105,6 +107,7 @@ fun ConsoleScreen(
     terminalLines: List<TerminalLine>,
     chatMessages: List<ChatMessage>,
     voiceRecording: VoiceRecordingState,
+    ttsEnabled: Boolean,
     isInitializing: Boolean,
     workflowPhase: AiWorkflowPhase,
     hasAudioPermission: Boolean,
@@ -130,6 +133,7 @@ fun ConsoleScreen(
     onCancelProposal: (String) -> Unit,
     onSaveConfig: (String, String) -> Unit,
     onNewChat: () -> Unit,
+    onToggleTts: () -> Unit,
     onNavigateToSettings: () -> Unit
 ) {
     // 0 = AI 对话助手 (default, WeChat-style discuss -> confirm -> CLI card), 1 = 交换机串口终端 (raw CLI)
@@ -327,6 +331,35 @@ fun ConsoleScreen(
                             modifier = Modifier.weight(1f)
                         )
                         if (activePane == 0) {
+                            Spacer(Modifier.width(4.dp))
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (ttsEnabled) NocColors.Emerald.copy(alpha = 0.18f) else NocColors.SurfaceVariant,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (ttsEnabled) NocColors.Emerald.copy(alpha = 0.7f) else NocColors.Border
+                                ),
+                                modifier = Modifier.clickable(onClick = onToggleTts)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (ttsEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                                        contentDescription = if (ttsEnabled) "关闭语音播报" else "开启语音播报",
+                                        tint = if (ttsEnabled) NocColors.Emerald else NocColors.TextMuted,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(
+                                        text = if (ttsEnabled) "播报" else "静音",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (ttsEnabled) NocColors.Emerald else NocColors.TextMuted
+                                    )
+                                }
+                            }
                             IconButton(onClick = onNewChat, modifier = Modifier.size(32.dp)) {
                                 Icon(Icons.Default.AddComment, contentDescription = "新对话", tint = NocColors.TextSecondary, modifier = Modifier.size(16.dp))
                             }

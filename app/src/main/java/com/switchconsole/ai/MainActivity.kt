@@ -239,6 +239,7 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
                     terminalLines = terminalLines,
                     chatMessages = chatMessages,
                     voiceRecording = voiceRecording,
+                    ttsEnabled = llmConfig.ttsEnabled,
                     isInitializing = isInitializing,
                     workflowPhase = workflowPhase,
                     hasAudioPermission = hasAudioPermission,
@@ -277,6 +278,7 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
                     onCancelProposal = { id -> viewModel.cancelProposal(id) },
                     onSaveConfig = { saveCmd, msgId -> viewModel.executeSave(saveCmd, msgId) },
                     onNewChat = { viewModel.startNewChat() },
+                    onToggleTts = { viewModel.toggleTtsEnabled() },
                     onNavigateToSettings = { currentTab = 3 }
                 )
 

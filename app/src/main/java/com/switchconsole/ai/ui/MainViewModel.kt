@@ -413,9 +413,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- Settings & Audit Export ----
 
+    fun toggleTtsEnabled() {
+        val next = !llmConfig.value.ttsEnabled
+        val updated = llmConfig.value.copy(ttsEnabled = next)
+        settingsRepo.save(updated)
+        voiceController.ttsEnabled = next
+        if (!next) {
+            voiceController.stopTts()
+            showToast("🔇 已关闭 AI 语音播报")
+        } else {
+            showToast("🔊 已开启 AI 语音播报")
+        }
+    }
+
     fun saveLlmConfig(newConfig: LlmConfig) {
         settingsRepo.save(newConfig)
         voiceController.ttsEnabled = newConfig.ttsEnabled
+        if (!newConfig.ttsEnabled) {
+            voiceController.stopTts()
+        }
         showToast("设置已保存")
     }
 
