@@ -170,6 +170,12 @@ class AiOrchestrator(
             return
         }
 
+        if (!llmConfig.isConfigured && device.vendor == com.switchconsole.ai.model.SwitchVendor.HUAWEI &&
+            ConsoleIntent.matches(text)) {
+            inspectLocalConsole(text)
+            return
+        }
+
         if (!llmConfig.isConfigured) {
             val msg = "尚未配置 DeepSeek API Key，请前往底部「设置」填入 API Key；弱网/无网时可切到「串口终端」手动敲命令。"
             appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = msg, isError = true))
@@ -178,7 +184,13 @@ class AiOrchestrator(
         }
 
         // 3. Initialize or refresh system prompt with latest device fingerprint while preserving multi-turn history
-        val freshSystemPrompt = AiPrompts.buildSystemPrompt(device, llmConfig.extraSystemHint)
+        val consoleOnly = ConsoleIntent.matches(text)
+        if (consoleOnly) {
+            activeConversation = JSONArray()
+            conversationInitialized = false
+        }
+        val context = if (consoleOnly) device.copy(rawVersionOutput = "") else device
+        val freshSystemPrompt = AiPrompts.buildSystemPrompt(context, llmConfig.extraSystemHint)
         if (!conversationInitialized || activeConversation.length() == 0) {
             activeConversation = JSONArray().apply {
                 put(JSONObject().put("role", "system").put("content", freshSystemPrompt))
@@ -197,6 +209,31 @@ class AiOrchestrator(
 
         lastReconSteps.clear()
         runReActLoop(utterance = text, llmConfig = llmConfig, onSpeak = onSpeak, isCorrection = false, previousError = null)
+    }
+
+    private suspend fun inspectLocalConsole(text: String) {
+        val device = sessionManager.deviceContext.value
+        _phase.value = AiWorkflowPhase.ReconRunning(text, "正在读取 Console 0 认证方式", emptyList())
+        val response = sessionManager.executeCommand(ConsoleIntent.query)
+        val mode = ConsoleOutput.consoleAuth(response.output)
+        if (response.timedOut || response.cliError != null || !PromptDetector.isCommandReadyPrompt(response.detectedPrompt) || mode == null) {
+            stop("无法确认 Console 0 认证方式，请在终端查看回显。未修改配置。")
+            return
+        }
+        if (mode != "password" || !ConsoleIntent.remove(text)) {
+            appendAssistantHint("本地查询 · Console 0 当前认证方式为 $mode。未修改配置。")
+            _phase.value = AiWorkflowPhase.Idle
+            return
+        }
+        val proposal = ChangeProposal(
+            userUtterance = text, deviceSummary = device.summaryLabel, targetInterface = "Console 0",
+            currentPortConfig = "authentication-mode password",
+            lldpAnalysis = LldpAnalysis(LldpRiskLevel.NONE, ""),
+            commands = ConsoleIntent.plan, rollbackCommands = emptyList(),
+            rationale = "当前为密码认证。关闭后，能接触串口的人可直接登录。恢复密码需手动设置。"
+        )
+        appendChat(ChatMessage(role = ChatRole.ASSISTANT, text = "本地方案 · 请核对 Console 0 变更", proposal = proposal))
+        _phase.value = AiWorkflowPhase.ProposingChange(proposal = proposal)
     }
 
     fun triggerSnapshotRollback(snapshot: PortSnapshot, triggerReason: String = "一键回滚端口配置") {
@@ -337,6 +374,11 @@ class AiOrchestrator(
                             return
                         }
 
+                        if (ConsoleIntent.matches(utterance) && !cmd.equals(ConsoleIntent.query, true)) {
+                            respondToToolCall(call.id, "Only use: " + ConsoleIntent.query)
+                            consecutiveReconFailures++
+                            continue
+                        }
                         val safety = SafetyGuard.validateReadOnlyCommand(cmd)
                         val toolOutput: String
                         if (!safety.allowed) {
@@ -368,7 +410,9 @@ class AiOrchestrator(
                                 return
                             }
                             val rawOutput = cmdResp.output.ifBlank { "(无回显)" }
-                            val safeOutput = ConsoleOutput.mask(rawOutput).take(3500)
+                            val safeOutput = if (ConsoleIntent.matches(utterance)) {
+                                "Console 0 authentication = " + (ConsoleOutput.consoleAuth(rawOutput) ?: "unknown")
+                            } else ConsoleOutput.mask(rawOutput).take(3500)
                             if (cmdResp.cliError != null) {
                                 consecutiveReconFailures++
                                 toolOutput = "$safeOutput\n提示：该只读命令在当前视图报错，请勿重复试探；请直接调用 propose_config_change 给出修正方案或直接用中文回复。"
@@ -650,6 +694,20 @@ class AiOrchestrator(
             return
         }
 
+        if ((ConsoleIntent.remove(proposal.userUtterance) || cleanCommands.any { it.equals("authentication-mode none", true) }) &&
+            device.vendor == com.switchconsole.ai.model.SwitchVendor.HUAWEI &&
+            cleanCommands.map { it.lowercase() } != ConsoleIntent.plan) {
+            stop("此操作只支持单独修改 Console 0，请移除其他命令并重新确认。")
+            return
+        }
+        if (ConsoleIntent.remove(proposal.userUtterance)) {
+            val check = sessionManager.executeCommand(ConsoleIntent.query)
+            if (check.timedOut || check.cliError != null || check.detectedPrompt?.mode != PromptMode.USER_EXEC ||
+                ConsoleOutput.consoleAuth(check.output) != "password") {
+                stop("未核实 Console 0 处于密码认证的用户视图，已停止。请查看终端。")
+                return
+            }
+        }
         updateProposalStatus(proposal.id, ProposalCardStatus.EXECUTING)
 
         // Normalize view before starting config commands: if switch is ALREADY inside [HUAWEI] / [H3C] / (config)#
@@ -700,11 +758,20 @@ class AiOrchestrator(
                 total = cleanCommands.size,
                 currentCommand = cmd
             )
+            if (cmd.equals("authentication-mode none", true) &&
+                device.vendor == com.switchconsole.ai.model.SwitchVendor.HUAWEI &&
+                !sessionManager.deviceContext.value.rawPrompt.endsWith("-ui-console0]", true)) {
+                updateProposalStatus(proposal.id, ProposalCardStatus.FAILED)
+                stop("未进入 Console 0 视图，已停止。请核对设备提示符。")
+                return
+            }
             var resp = sessionManager.executeCommand(cmd, timeoutMs = 4500L, autoHandlePager = true)
             var confirmTries = 0
             while (resp.cliError == null &&
                 resp.detectedPrompt?.mode == com.switchconsole.ai.model.PromptMode.CONFIRM_PROMPT &&
-                confirmTries < 2
+                cmd.equals("authentication-mode none", true) &&
+                resp.output.contains("authentication", true) &&
+                confirmTries < 1
             ) {
                 confirmTries++
                 sessionManager.appendLine("检测到交换机交互确认提示 [Y/N]，已按用户确认自动发送 Y...", TerminalLineType.SYSTEM)

@@ -322,20 +322,25 @@ class ConsoleSessionManager(
         var detected: DetectedPrompt? = null
         var timedOut = true
         var pagerSentCount = 0
+        var lastPagerEnd = -1
 
         while (System.currentTimeMillis() < deadline) {
             delay(60)
-            val snapshot = synchronized(captureLock) { captureBuffer.toString() }
-            val idleMs = synchronized(captureLock) { System.currentTimeMillis() - lastRxTimestampMs }
+            // Prompt detection only needs the tail. Preserve full output for the final response.
+            val (snapshot, length, idleMs) = synchronized(captureLock) {
+                Triple(captureBuffer.substring((captureBuffer.length - 512).coerceAtLeast(0)),
+                    captureBuffer.length, System.currentTimeMillis() - lastRxTimestampMs)
+            }
+            val d = PromptDetector.detect(snapshot)
 
-            if (autoHandlePager && PromptDetector.isMorePager(snapshot) && pagerSentCount < 25) {
+            if (autoHandlePager && d?.mode == PromptMode.MORE_PAGER && length != lastPagerEnd && pagerSentCount < 25) {
+                lastPagerEnd = length
                 pagerSentCount++
                 transport.write(" ".toByteArray(Charsets.US_ASCII))
                 delay(120)
                 continue
             }
 
-            val d = PromptDetector.detect(snapshot)
             if (d != null && d.mode != PromptMode.MORE_PAGER && idleMs >= 100L) {
                 detected = d
                 timedOut = false
