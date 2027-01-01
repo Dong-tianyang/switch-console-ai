@@ -6,8 +6,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import android.speech.RecognitionService
-import android.speech.SpeechRecognizer
 
 enum class PhoneOem(val displayName: String) {
     XIAOMI("小米 / Redmi (HyperOS / MIUI)"),
@@ -26,8 +24,6 @@ data class DeviceCompatReport(
     val oem: PhoneOem,
     val romVersion: String = "",
     val supportsUsbHost: Boolean,
-    val speechServicesCount: Int,
-    val inlineSpeechAvailable: Boolean,
     val oemTips: List<String>
 )
 
@@ -55,7 +51,6 @@ object DeviceCompatHelper {
             PhoneOem.XIAOMI -> {
                 tips.add("小米 15 / HyperOS 4 机型 Type-C 口默认支持 OTG，直接插 FTDI FT232R Console 线并在系统弹窗点「允许」即可自动连接。")
                 tips.add("为避免机房切换微信/查资料时串口断开，建议点击下方「应用省电/权限」→ 省电策略设为「无限制」。")
-                tips.add("若国行 HyperOS 提示无系统语音识别服务，App 会自动尝试调起系统语音弹窗，也可直接使用底部「AI文字」+ 语音输入法。")
             }
             PhoneOem.OPPO_REALME_ONEPLUS -> {
                 tips.add("OPPO / realme / 一加手机需先在「系统设置 → 其他设置 → OTG 连接」手动打开 OTG 开关（10 分钟无连接会自动关闭）。")
@@ -116,17 +111,6 @@ object DeviceCompatHelper {
         val romVersion = detectRomVersion(oem)
         val supportsUsbHost = context.packageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST)
 
-        val recognitionServices = runCatching {
-            context.packageManager.queryIntentServices(
-                Intent(RecognitionService.SERVICE_INTERFACE),
-                0
-            )
-        }.getOrDefault(emptyList())
-
-        val inlineAvailable = runCatching {
-            SpeechRecognizer.isRecognitionAvailable(context)
-        }.getOrDefault(false)
-
         return DeviceCompatReport(
             manufacturer = manufacturer,
             model = model,
@@ -135,8 +119,6 @@ object DeviceCompatHelper {
             oem = oem,
             romVersion = romVersion,
             supportsUsbHost = supportsUsbHost,
-            speechServicesCount = recognitionServices.size,
-            inlineSpeechAvailable = inlineAvailable,
             oemTips = buildTipsForOem(oem, Build.VERSION.SDK_INT)
         )
     }

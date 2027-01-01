@@ -94,16 +94,10 @@ data class LlmConfig(
     val autoProbeBaudRate: Boolean = true,
     val defaultBaudRate: Int = 9600,
     val extraSystemHint: String = "",
-    // Optional cloud ASR (OpenAI /audio/transcriptions compatible, e.g. SiliconFlow SenseVoiceSmall)
-    val asrBaseUrl: String = "https://api.siliconflow.cn/v1",
-    val asrApiKey: String = "",
-    val asrModel: String = "FunAudioLLM/SenseVoiceSmall"
+
 ) {
     val isConfigured: Boolean
         get() = baseUrl.isNotBlank() && apiKey.isNotBlank() && model.isNotBlank()
-
-    val isCloudAsrConfigured: Boolean
-        get() = asrBaseUrl.isNotBlank() && asrApiKey.isNotBlank() && asrModel.isNotBlank()
 
     companion object {
         const val DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1"
@@ -111,10 +105,7 @@ data class LlmConfig(
             LlmPreset("deepseek-chat (推荐)", DEEPSEEK_BASE_URL, "deepseek-chat"),
             LlmPreset("deepseek-reasoner (深度推理)", DEEPSEEK_BASE_URL, "deepseek-reasoner")
         )
-        val ASR_PRESETS = listOf(
-            LlmPreset("硅基流动 SenseVoice (中文推荐)", "https://api.siliconflow.cn/v1", "FunAudioLLM/SenseVoiceSmall"),
-            LlmPreset("OpenAI Whisper", "https://api.openai.com/v1", "whisper-1")
-        )
+
     }
 }
 
@@ -141,7 +132,6 @@ data class ChatMessage(
     val isError: Boolean = false,
     val isBlocked: Boolean = false,
     val blockedCommands: List<String> = emptyList(),
-    val suggestKeyboardVoice: Boolean = false
 )
 
 data class VoiceRecordingState(
@@ -150,7 +140,7 @@ data class VoiceRecordingState(
     val cancelHover: Boolean = false,
     val amplitude: Float = 0.1f,
     val elapsedMs: Long = 0L,
-    val partialText: String = ""
+    val transcript: String = ""
 )
 
 enum class LldpRiskLevel(val label: String) {

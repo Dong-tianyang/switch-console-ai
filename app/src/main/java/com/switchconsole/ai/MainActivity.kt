@@ -279,7 +279,7 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
                     onSaveConfig = { saveCmd, msgId -> viewModel.executeSave(saveCmd, msgId) },
                     onNewChat = { viewModel.startNewChat() },
                     onToggleTts = { viewModel.toggleTtsEnabled() },
-                    onNavigateToSettings = { currentTab = 3 }
+                    onTranscriptConsumed = viewModel::consumeTranscript
                 )
 
                 1 -> SnapshotsScreen(

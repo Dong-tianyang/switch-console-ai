@@ -22,3 +22,12 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+
+# Native entry points and JNA structures are resolved by name.
+-keep class org.vosk.** { *; }
+-keep class com.sun.jna.** { *; }
+# JNA's desktop-only window helpers are unused on Android.
+-dontwarn java.awt.Component
+-dontwarn java.awt.GraphicsEnvironment
+-dontwarn java.awt.HeadlessException
+-dontwarn java.awt.Window

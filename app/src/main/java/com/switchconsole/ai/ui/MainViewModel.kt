@@ -27,7 +27,7 @@ import com.switchconsole.ai.transport.BluetoothSppTransport
 import com.switchconsole.ai.transport.MockSwitchTransport
 import com.switchconsole.ai.transport.UsbSerialTransport
 import com.switchconsole.ai.util.DeviceCompatHelper
-import com.switchconsole.ai.voice.CloudAsrClient
+import com.switchconsole.ai.voice.OfflineSpeech
 import com.switchconsole.ai.voice.VoiceController
 import com.switchconsole.ai.voice.WeChatAudioRecorder
 import kotlinx.coroutines.Dispatchers
@@ -37,7 +37,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -51,8 +51,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val sessionManager = ConsoleSessionManager(auditRepo)
     val aiOrchestrator = AiOrchestrator(sessionManager, llmClient, snapshotRepo, auditRepo)
     private val voiceController = VoiceController(appContext)
-    private val audioRecorder = WeChatAudioRecorder(appContext.cacheDir)
-    private val cloudAsrClient = CloudAsrClient()
+    private val audioRecorder = WeChatAudioRecorder()
 
     val connectionState: StateFlow<ConnectionState> = sessionManager.connectionState
     val deviceContext: StateFlow<DeviceContext> = sessionManager.deviceContext
@@ -79,8 +78,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _llmTestStatus = MutableStateFlow<String?>(null)
     val llmTestStatus: StateFlow<String?> = _llmTestStatus.asStateFlow()
 
-    private var usingCloudAsrForCurrentPress = false
-    private var inlineTimerJob: Job? = null
+    private var recordingLimit: Job? = null
 
     init {
         voiceController.ttsEnabled = llmConfig.value.ttsEnabled
@@ -209,59 +207,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ---- WeChat-Style Push-To-Talk (PTT) & Conversational AI Controls ----
 
     fun startWeChatVoiceRecording() {
+        val state = _voiceRecording.value
+        if (state.active || state.transcribing || state.transcript.isNotEmpty()) return
         voiceController.stopTts()
-        val cfg = llmConfig.value
-        usingCloudAsrForCurrentPress = cfg.isCloudAsrConfigured
-
-        if (usingCloudAsrForCurrentPress) {
-            _voiceRecording.value = VoiceRecordingState(active = true, amplitude = 0.12f, elapsedMs = 0L)
-            val started = audioRecorder.start(
-                onAmplitude = { amp, elapsed ->
-                    _voiceRecording.update {
-                        if (it.active) it.copy(amplitude = amp, elapsedMs = elapsed) else it
-                    }
-                },
-                onError = { err ->
-                    _voiceRecording.value = VoiceRecordingState()
-                    showToast(err)
+        _voiceRecording.value = VoiceRecordingState(active = true, amplitude = 0.12f, elapsedMs = 0L)
+        val started = audioRecorder.start(
+            onAmplitude = { amp, elapsed ->
+                _voiceRecording.update {
+                    if (it.active) it.copy(amplitude = amp, elapsedMs = elapsed) else it
                 }
-            )
-            if (!started) {
+            },
+            onError = { err ->
                 _voiceRecording.value = VoiceRecordingState()
+                showToast(err)
             }
-        } else {
-            // Inline system speech (NEVER pops up broken Xiaomi RecognizerIntent white dialog)
-            _voiceRecording.value = VoiceRecordingState(active = true, amplitude = 0.15f, elapsedMs = 0L)
-            val startMs = System.currentTimeMillis()
-            inlineTimerJob?.cancel()
-            inlineTimerJob = viewModelScope.launch {
-                while (isActive && _voiceRecording.value.active) {
-                    _voiceRecording.update { it.copy(elapsedMs = System.currentTimeMillis() - startMs) }
-                    delay(100)
-                }
+        )
+        if (started) {
+            recordingLimit = viewModelScope.launch {
+                delay(60_000)
+                finishWeChatVoiceRecording()
             }
-            voiceController.startInlineSystemSpeech(
-                onPartial = { partial ->
-                    _voiceRecording.update { it.copy(partialText = partial) }
-                },
-                onAmplitude = { amp ->
-                    _voiceRecording.update { it.copy(amplitude = amp) }
-                },
-                onFinalResult = { text ->
-                    inlineTimerJob?.cancel()
-                    _voiceRecording.value = VoiceRecordingState()
-                    submitChatInstruction(text, fromVoice = true)
-                },
-                onSystemSpeechUnsupported = { msg ->
-                    inlineTimerJob?.cancel()
-                    _voiceRecording.value = VoiceRecordingState()
-                    aiOrchestrator.appendAssistantHint(
-                        text = msg,
-                        isError = false,
-                        suggestKeyboardVoice = true
-                    )
-                }
-            )
         }
     }
 
@@ -275,66 +240,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         if (cur.cancelHover) {
             cancelWeChatVoiceRecording()
-            showToast("已取消语音发送")
+            showToast("已取消录音")
             return
         }
 
-        if (usingCloudAsrForCurrentPress) {
-            val wavRes = audioRecorder.stopAndSaveWav()
-            if (wavRes.isFailure) {
+        recordingLimit?.cancel()
+        val pcm = audioRecorder.stopAndRead().getOrElse {
+            _voiceRecording.value = VoiceRecordingState()
+            showToast(it.message ?: "录音失败")
+            return
+        }
+        _voiceRecording.value = VoiceRecordingState(transcribing = true)
+        viewModelScope.launch {
+            try {
+                val text = OfflineSpeech.recognize(appContext, pcm)
+                _voiceRecording.value = VoiceRecordingState(transcript = text)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: LinkageError) {
                 _voiceRecording.value = VoiceRecordingState()
-                showToast(wavRes.exceptionOrNull()?.message ?: "说话时间太短")
-                return
-            }
-            val wavFile = wavRes.getOrThrow()
-            _voiceRecording.value = VoiceRecordingState(active = false, transcribing = true)
-            viewModelScope.launch {
-                val asrRes = cloudAsrClient.transcribe(wavFile, llmConfig.value)
+                showToast("设备无法加载离线语音库，请检查安装包")
+            } catch (e: Exception) {
                 _voiceRecording.value = VoiceRecordingState()
-                if (asrRes.isSuccess) {
-                    val recognized = asrRes.getOrThrow()
-                    submitChatInstruction(recognized, fromVoice = true)
-                } else {
-                    aiOrchestrator.appendAssistantHint(
-                        text = "云端语音转文字失败：${asrRes.exceptionOrNull()?.message}\n你可以检查「设置」里的语音 API Key，或直接点击键盘图标使用手机输入法语音。",
-                        isError = true,
-                        suggestKeyboardVoice = true
-                    )
-                }
-            }
-        } else {
-            inlineTimerJob?.cancel()
-            val elapsed = cur.elapsedMs
-            if (elapsed < 400L) {
-                voiceController.cancelInlineSystemSpeech()
-                _voiceRecording.value = VoiceRecordingState()
-                showToast("说话时间太短，请按住不放说完再松开")
-                return
-            }
-            _voiceRecording.value = VoiceRecordingState(active = false, transcribing = true)
-            voiceController.stopInlineSystemSpeech()
-            // Safety timeout in case ROM speech engine never emits onResults/onError
-            viewModelScope.launch {
-                delay(4000)
-                if (_voiceRecording.value.transcribing) {
-                    voiceController.cancelInlineSystemSpeech()
-                    _voiceRecording.value = VoiceRecordingState()
-                    aiOrchestrator.appendAssistantHint(
-                        text = "系统语音识别未响应。建议在「设置」中配置硅基流动 SenseVoice 云端语音（彻底适配小米 15），或点击左下角切换文字框使用输入法语音键。",
-                        suggestKeyboardVoice = true
-                    )
-                }
+                showToast("离线识别失败：${e.message ?: "请重试"}")
+            } finally {
+                pcm.fill(0)
             }
         }
     }
 
+    fun consumeTranscript() {
+        _voiceRecording.update { it.copy(transcript = "") }
+    }
+
     fun cancelWeChatVoiceRecording() {
-        inlineTimerJob?.cancel()
-        if (usingCloudAsrForCurrentPress) {
-            audioRecorder.stopAndDiscard()
-        } else {
-            voiceController.cancelInlineSystemSpeech()
-        }
+        if (!_voiceRecording.value.active) return
+        recordingLimit?.cancel()
+        audioRecorder.stopAndDiscard()
         _voiceRecording.value = VoiceRecordingState()
     }
 

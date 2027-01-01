@@ -138,7 +138,7 @@ fun ConsoleScreen(
     onSaveConfig: (String, String) -> Unit,
     onNewChat: () -> Unit,
     onToggleTts: () -> Unit,
-    onNavigateToSettings: () -> Unit
+    onTranscriptConsumed: () -> Unit
 ) {
     // 0 = AI 对话助手 (default, WeChat-style discuss -> confirm -> CLI card), 1 = 交换机串口终端 (raw CLI)
     var activePane by remember { mutableIntStateOf(0) }
@@ -161,6 +161,14 @@ fun ConsoleScreen(
             chatInputFocus.requestFocus()
             keyboard?.show()
             requestChatKeyboard = false
+        }
+    }
+    LaunchedEffect(voiceRecording.transcript) {
+        val text = voiceRecording.transcript
+        if (text.isNotBlank()) {
+            stageRequest(chatDraft.text + text)
+            voiceInputMode = false
+            onTranscriptConsumed()
         }
     }
     val haptic = LocalHapticFeedback.current
@@ -309,10 +317,6 @@ fun ConsoleScreen(
                             onConfirmProposal = onConfirmProposal,
                             onCancelProposal = onCancelProposal,
                             onSaveConfig = onSaveConfig,
-                            onSwitchToKeyboardVoice = {
-                                voiceInputMode = false
-                            },
-                            onOpenSettings = onNavigateToSettings
                         )
                     }
                 }
@@ -385,7 +389,7 @@ fun ConsoleScreen(
                                         if (voiceRecording.active) Color.Transparent else NocColors.Cyan.copy(alpha = 0.6f),
                                         RoundedCornerShape(12.dp)
                                     )
-                                    .pointerInput(hasAudioPermission) {
+                                    .pointerInput(hasAudioPermission, voiceRecording.transcribing) {
                                         awaitEachGesture {
                                             val down = awaitFirstDown(requireUnconsumed = false)
                                             if (!hasAudioPermission) {
@@ -393,25 +397,30 @@ fun ConsoleScreen(
                                                 return@awaitEachGesture
                                             }
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            if (voiceRecording.transcribing) return@awaitEachGesture
                                             onStartWeChatVoice()
-                                            val startY = down.position.y
-                                            var cancelled = false
-                                            while (true) {
-                                                val event = awaitPointerEvent()
-                                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                                if (!change.pressed) {
-                                                    onFinishWeChatVoice()
-                                                    break
-                                                }
-                                                val dragUp = startY - change.position.y
-                                                val shouldCancel = dragUp > 130f
-                                                if (shouldCancel != cancelled) {
-                                                    cancelled = shouldCancel
-                                                    onSetVoiceCancelHover(shouldCancel)
-                                                    if (shouldCancel) {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            try {
+                                                val startY = down.position.y
+                                                var cancelled = false
+                                                while (true) {
+                                                    val event = awaitPointerEvent()
+                                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                    if (!change.pressed) {
+                                                        onFinishWeChatVoice()
+                                                        break
+                                                    }
+                                                    val dragUp = startY - change.position.y
+                                                    val shouldCancel = dragUp > 48.dp.toPx()
+                                                    if (shouldCancel != cancelled) {
+                                                        cancelled = shouldCancel
+                                                        onSetVoiceCancelHover(shouldCancel)
+                                                        if (shouldCancel) {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        }
                                                     }
                                                 }
+                                            } finally {
+                                                onCancelWeChatVoice()
                                             }
                                         }
                                     }
@@ -426,8 +435,8 @@ fun ConsoleScreen(
                                     Spacer(Modifier.width(6.dp))
                                     Text(
                                         text = when {
-                                            voiceRecording.cancelHover -> "松开手指，取消发送"
-                                            voiceRecording.active -> "松开 结束"
+                                            voiceRecording.cancelHover -> "松开取消录音"
+                                            voiceRecording.active -> "松开转文字"
                                             voiceRecording.transcribing -> "正在识别语音..."
                                             else -> "按住 说话"
                                         },
@@ -631,8 +640,7 @@ fun ConsoleScreen(
         // 3. WeChat-Style Floating Center Voice Recording HUD Overlay
         if (voiceRecording.active || voiceRecording.transcribing) {
             WeChatVoiceOverlay(
-                state = voiceRecording,
-                onCancel = onCancelWeChatVoice
+                state = voiceRecording
             )
         }
     }
@@ -640,8 +648,7 @@ fun ConsoleScreen(
 
 @Composable
 private fun WeChatVoiceOverlay(
-    state: VoiceRecordingState,
-    onCancel: () -> Unit
+    state: VoiceRecordingState
 ) {
     Box(
         contentAlignment = Alignment.Center,
@@ -670,8 +677,8 @@ private fun WeChatVoiceOverlay(
             ) {
                 if (state.transcribing) {
                     CircularProgressIndicator(color = NocColors.Cyan, modifier = Modifier.size(34.dp), strokeWidth = 3.dp)
-                    Text("正在识别语音内容...", color = NocColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Text("识别完成后将在对话区展示", color = NocColors.TextSecondary, fontSize = 12.sp)
+                    Text("正在离线识别，首次加载需要一点时间…", color = NocColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("识别后请核对文字，再点发送", color = NocColors.TextSecondary, fontSize = 12.sp)
                 } else {
                     // Animated 11-bar WeChat Sound Wave
                     Row(
@@ -708,18 +715,8 @@ private fun WeChatVoiceOverlay(
                         color = accent
                     )
 
-                    if (state.partialText.isNotBlank()) {
-                        Text(
-                            text = state.partialText,
-                            color = NocColors.TextPrimary,
-                            fontSize = 13.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
                     Text(
-                        text = if (state.cancelHover) "松开手指，取消发送" else "松开发送，手指上滑取消",
+                        text = if (state.cancelHover) "松开取消录音" else "松开转文字，上滑取消",
                         color = if (state.cancelHover) NocColors.Crimson else NocColors.TextSecondary,
                         fontWeight = if (state.cancelHover) FontWeight.Bold else FontWeight.Medium,
                         fontSize = 12.sp
@@ -736,8 +733,6 @@ private fun ChatBubbleItem(
     onConfirmProposal: (ChangeProposal, List<String>) -> Unit,
     onCancelProposal: (String) -> Unit,
     onSaveConfig: (String, String) -> Unit,
-    onSwitchToKeyboardVoice: () -> Unit,
-    onOpenSettings: () -> Unit
 ) {
     when (message.role) {
         ChatRole.SYSTEM -> {
@@ -853,26 +848,6 @@ private fun ChatBubbleItem(
                                     fontSize = 11.sp,
                                     color = NocColors.Crimson
                                 )
-                            }
-                        }
-
-                        // Helpful actions when Xiaomi/OEM system speech fails
-                        if (message.suggestKeyboardVoice) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = onSwitchToKeyboardVoice,
-                                    border = BorderStroke(1.dp, NocColors.Cyan),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                ) {
-                                    Text("切到键盘语音输入", color = NocColors.Cyan, fontSize = 12.sp)
-                                }
-                                Button(
-                                    onClick = onOpenSettings,
-                                    colors = ButtonDefaults.buttonColors(containerColor = NocColors.Emerald, contentColor = Color.White),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                ) {
-                                    Text("配置云端语音", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
                             }
                         }
 

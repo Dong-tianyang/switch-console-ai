@@ -78,13 +78,12 @@ class AiOrchestrator(
         )
     }
 
-    fun appendAssistantHint(text: String, isError: Boolean = false, suggestKeyboardVoice: Boolean = false) {
+    fun appendAssistantHint(text: String, isError: Boolean = false) {
         appendChat(
             ChatMessage(
                 role = ChatRole.ASSISTANT,
                 text = text,
                 isError = isError,
-                suggestKeyboardVoice = suggestKeyboardVoice
             )
         )
     }

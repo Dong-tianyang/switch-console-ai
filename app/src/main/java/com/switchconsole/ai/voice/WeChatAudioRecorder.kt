@@ -11,19 +11,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.FileOutputStream
 import kotlin.math.sqrt
 
-/**
- * 微信风格按住说话录音器：
- * 直接基于 Android AudioRecord 采集 16kHz 16-bit 单声道 PCM 并封装为标准 WAV，
- * 实时回调归一化音量振幅 (0f..1f) 与录音时长，彻底摆脱小米/国行系统语音弹窗报错。
- */
-class WeChatAudioRecorder(private val cacheDir: File) {
+class WeChatAudioRecorder {
 
     companion object {
-        private const val SAMPLE_RATE = 16000
+        const val SAMPLE_RATE = 16000
         private const val CHANNEL_CONFIG = AudioFormat.CHANNEL_IN_MONO
         private const val AUDIO_FORMAT = AudioFormat.ENCODING_PCM_16BIT
         private const val MIN_DURATION_MS = 450L
@@ -103,6 +96,8 @@ class WeChatAudioRecorder(private val cacheDir: File) {
                         byteBuf[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
                     }
                     synchronized(pcmStream) {
+                        if (!isActive || !recording) return@launch
+                        if (pcmStream.size() >= SAMPLE_RATE * 2 * 60) return@launch
                         pcmStream.write(byteBuf, 0, read * 2)
                     }
                     val rms = sqrt(sumSq / read)
@@ -115,84 +110,29 @@ class WeChatAudioRecorder(private val cacheDir: File) {
         return true
     }
 
-    /**
-     * 结束录音并生成 WAV 文件；若录音时长过短 (<450ms) 返回 failure("说话时间太短")。
-     */
-    fun stopAndSaveWav(): Result<File> {
-        val elapsed = System.currentTimeMillis() - startTimeMs
+    fun stopAndRead(): Result<ByteArray> {
+        stop()
+        return synchronized(pcmStream) {
+            if (pcmStream.size() < SAMPLE_RATE * 2 * MIN_DURATION_MS / 1000) {
+                pcmStream.reset()
+                Result.failure(IllegalStateException("请按住说完再松开"))
+            } else {
+                Result.success(pcmStream.toByteArray()).also { pcmStream.reset() }
+            }
+        }
+    }
+
+    private fun stop() {
         recording = false
         recordJob?.cancel()
         recordJob = null
-        runCatching {
-            audioRecord?.stop()
-            audioRecord?.release()
-        }
+        runCatching { audioRecord?.stop() }
+        audioRecord?.release()
         audioRecord = null
-
-        val pcmBytes = synchronized(pcmStream) { pcmStream.toByteArray() }
-        if (elapsed < MIN_DURATION_MS || pcmBytes.size < 3200) {
-            return Result.failure(IllegalStateException("说话时间太短"))
-        }
-
-        return runCatching {
-            val outFile = File(cacheDir, "ptt_${System.currentTimeMillis()}.wav")
-            FileOutputStream(outFile).use { fos ->
-                fos.write(buildWavHeader(pcmBytes.size))
-                fos.write(pcmBytes)
-            }
-            outFile
-        }
     }
 
     fun stopAndDiscard() {
-        recording = false
-        recordJob?.cancel()
-        recordJob = null
-        runCatching {
-            audioRecord?.stop()
-            audioRecord?.release()
-        }
-        audioRecord = null
+        stop()
         synchronized(pcmStream) { pcmStream.reset() }
-    }
-
-    private fun buildWavHeader(pcmDataLength: Int): ByteArray {
-        val totalDataLen = pcmDataLength + 36
-        val byteRate = SAMPLE_RATE * 2
-        val header = ByteArray(44)
-        // RIFF
-        header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte()
-        header[2] = 'F'.code.toByte(); header[3] = 'F'.code.toByte()
-        writeIntLE(header, 4, totalDataLen)
-        // WAVE
-        header[8] = 'W'.code.toByte(); header[9] = 'A'.code.toByte()
-        header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
-        // fmt
-        header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte()
-        header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
-        writeIntLE(header, 16, 16) // PCM chunk size
-        writeShortLE(header, 20, 1) // AudioFormat = PCM
-        writeShortLE(header, 22, 1) // Mono
-        writeIntLE(header, 24, SAMPLE_RATE)
-        writeIntLE(header, 28, byteRate)
-        writeShortLE(header, 32, 2) // BlockAlign
-        writeShortLE(header, 34, 16) // BitsPerSample
-        // data
-        header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte()
-        header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
-        writeIntLE(header, 40, pcmDataLength)
-        return header
-    }
-
-    private fun writeIntLE(buf: ByteArray, offset: Int, value: Int) {
-        buf[offset] = (value and 0xFF).toByte()
-        buf[offset + 1] = ((value shr 8) and 0xFF).toByte()
-        buf[offset + 2] = ((value shr 16) and 0xFF).toByte()
-        buf[offset + 3] = ((value shr 24) and 0xFF).toByte()
-    }
-
-    private fun writeShortLE(buf: ByteArray, offset: Int, value: Int) {
-        buf[offset] = (value and 0xFF).toByte()
-        buf[offset + 1] = ((value shr 8) and 0xFF).toByte()
     }
 }

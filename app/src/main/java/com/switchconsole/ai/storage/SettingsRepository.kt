@@ -9,6 +9,10 @@ import kotlinx.coroutines.flow.asStateFlow
 class SettingsRepository(context: Context) {
     private val prefs = context.getSharedPreferences("switch_console_ai_prefs", Context.MODE_PRIVATE)
 
+    init {
+        prefs.edit().remove("asr_api_key").remove("asr_base_url").remove("asr_model").apply()
+    }
+
     private val _config = MutableStateFlow(load())
     val config: StateFlow<LlmConfig> = _config.asStateFlow()
 
@@ -21,9 +25,6 @@ class SettingsRepository(context: Context) {
         autoProbeBaudRate = prefs.getBoolean("auto_probe_baud", true),
         defaultBaudRate = prefs.getInt("default_baud", 9600),
         extraSystemHint = prefs.getString("extra_system_hint", "") ?: "",
-        asrBaseUrl = prefs.getString("asr_base_url", "https://api.siliconflow.cn/v1") ?: "https://api.siliconflow.cn/v1",
-        asrApiKey = prefs.getString("asr_api_key", "") ?: "",
-        asrModel = prefs.getString("asr_model", "FunAudioLLM/SenseVoiceSmall") ?: "FunAudioLLM/SenseVoiceSmall"
     )
 
     fun save(newConfig: LlmConfig) {
@@ -36,9 +37,6 @@ class SettingsRepository(context: Context) {
             .putBoolean("auto_probe_baud", newConfig.autoProbeBaudRate)
             .putInt("default_baud", newConfig.defaultBaudRate)
             .putString("extra_system_hint", newConfig.extraSystemHint.trim())
-            .putString("asr_base_url", newConfig.asrBaseUrl.trim())
-            .putString("asr_api_key", newConfig.asrApiKey.trim())
-            .putString("asr_model", newConfig.asrModel.trim())
             .apply()
         _config.value = newConfig
     }

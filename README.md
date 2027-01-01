@@ -8,6 +8,12 @@
 4. 核对变更范围后再执行。取消认证后，任何能接触 Console 线的人都可以直接登录。程序不自动生成密码，也无法从密文恢复旧密码。
 5. 在终端核对 CON 0 行。P 表示密码，A 表示 AAA，N 表示免认证。配置核验通过后，退出当前会话再重新登录，才能验证真实登录行为。保存会写入整台设备的运行配置，请先核对其他未保存变更。
 
+### 离线语音输入
+
+在「对话」点麦克风，授权后按住说话，松开转文字，上滑取消。单次最长 60 秒。识别结果追加到输入框，核对端口号、英文缩写和数字后再点发送。录音不落盘、不上传。发送后的文字按助手逻辑处理，调用云端对话模型仍需网络及对应密钥。升级时移除旧的语音服务设置。
+
+安装包包含 [Vosk 中文模型](https://alphacephei.com/vosk/models) vosk-model-small-cn-0.22，首次识别在应用私有目录解压，需额外约 66 MiB 空间。模型无需另行下载。模型压缩包 SHA-256 为 `3af8b0e7e0f835ae9d414ce5df580237a3cfb08d586c9fbbb0f7ff29ad5b14ba`。开源声明见 app/src/main/assets/ThirdPartyNotices.txt。
+
 ### 故障定位
 
 | 现象 | 处理 |
@@ -30,7 +36,7 @@
 
 调试版包名为 `com.switchconsole.ai.debug`，与原版分开安装和存储。GitHub Actions 的临时签名可能随构建变化。要长期覆盖升级，请使用固定的签名密钥并独立保管。
 
-免 Root 的独立原生 Android App（Kotlin + Jetpack Compose + `usb-serial-for-android`），支持使用普通 Android 手机通过 Type-C 转 RJ45 Console 线直连交换机 Console 口，通过系统语音识别与 OpenAI 兼容大模型，以 **ReAct“先侦察后生成”** 方式安全完成多品牌交换机的查询与配置修改。
+免 Root 的独立原生 Android App（Kotlin + Jetpack Compose + `usb-serial-for-android`），支持使用普通 Android 手机通过 Type-C 转 RJ45 Console 线直连交换机 Console 口，通过内置普通话识别与 OpenAI 兼容大模型，以 **ReAct“先侦察后生成”** 方式安全完成多品牌交换机的查询与配置修改。
 
 ## 核心特性
 
@@ -53,7 +59,7 @@
 
 ### 3. ReAct“先侦察后生成”与报错自纠
 - **DeepSeek 模型接入**：默认对接 DeepSeek API（`https://api.deepseek.com/v1`），设置页内置 `deepseek-chat`（推荐）与 `deepseek-reasoner` 一键切换，支持填写 API Key 与一键连通性测试。
-- **系统语音（ASR + TTS）**：按住说话使用 Android 系统 `SpeechRecognizer`（中文），关键查询与执行结果由系统 `TextToSpeech` 播报；嘈杂机房也支持“AI文字”快捷输入。
+- **离线语音输入**：内置 Vosk 普通话模型，结果可编辑。语音播报仍由 Android TTS 提供。
 - **先侦察后生成**：AI 在修改配置前自动调用受只读白名单保护的 `run_readonly_command`，核实真实接口全称、当前配置、目标 VLAN 是否存在、LLDP/CDP 邻居以及 `?` 帮助语法。
 - **报错即刻中止 + AI 自纠**：逐行下发时实时检测 `Error`、`% Invalid`、`Please renew` 等报错关键字，一旦报错立即中止后续命令，将错误上下文回传给 AI 生成修正方案并重新请求人工确认。
 - **执行后自动核验**：执行完成后自动复查端口最新配置与 `UP/DOWN` 物理状态并提示执行 `save` / `write`。

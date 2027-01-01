@@ -54,15 +54,11 @@ fun SettingsScreen(
     var baseUrl by remember(config) { mutableStateOf(config.baseUrl) }
     var apiKey by remember(config) { mutableStateOf(config.apiKey) }
     var model by remember(config) { mutableStateOf(config.model) }
-    var asrBaseUrl by remember(config) { mutableStateOf(config.asrBaseUrl) }
-    var asrApiKey by remember(config) { mutableStateOf(config.asrApiKey) }
-    var asrModel by remember(config) { mutableStateOf(config.asrModel) }
     var ttsEnabled by remember(config) { mutableStateOf(config.ttsEnabled) }
     var autoProbeBaud by remember(config) { mutableStateOf(config.autoProbeBaudRate) }
     var defaultBaud by remember(config) { mutableIntStateOf(config.defaultBaudRate) }
     var extraHint by remember(config) { mutableStateOf(config.extraSystemHint) }
     var showKey by remember { mutableStateOf(false) }
-    var showAsrKey by remember { mutableStateOf(false) }
 
     fun currentDraft() = LlmConfig(
         baseUrl = baseUrl,
@@ -73,9 +69,6 @@ fun SettingsScreen(
         autoProbeBaudRate = autoProbeBaud,
         defaultBaudRate = defaultBaud,
         extraSystemHint = extraHint,
-        asrBaseUrl = asrBaseUrl,
-        asrApiKey = asrApiKey,
-        asrModel = asrModel
     )
 
     Column(
@@ -187,76 +180,6 @@ fun SettingsScreen(
             }
         }
 
-        // Cloud ASR Card (Solves Xiaomi HyperOS system speech error code 2!)
-        Card(
-            colors = CardDefaults.cardColors(containerColor = NocColors.Surface),
-            border = BorderStroke(1.dp, NocColors.Border),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "语音识别",
-                    color = NocColors.Purple,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
-                )
-                Text(
-                    text = "填写密钥后，录音将发送到所选语音服务。留空使用系统识别。",
-                    color = NocColors.TextSecondary,
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp
-                )
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    LlmConfig.ASR_PRESETS.forEach { preset ->
-                        FilterChip(
-                            selected = asrModel == preset.defaultModel,
-                            onClick = {
-                                asrBaseUrl = preset.baseUrl
-                                asrModel = preset.defaultModel
-                            },
-                            label = { Text(preset.name, fontSize = 11.sp) }
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = asrBaseUrl,
-                    onValueChange = { asrBaseUrl = it },
-                    label = { Text("语音接口 Base URL") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = asrApiKey,
-                    onValueChange = { asrApiKey = it },
-                    label = { Text("语音 API Key（留空则尝试本机系统语音）") },
-                    singleLine = true,
-                    visualTransformation = if (showAsrKey) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        androidx.compose.material3.TextButton(onClick = { showAsrKey = !showAsrKey }) {
-                            Text(if (showAsrKey) "隐藏" else "显示", fontSize = 11.sp)
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = asrModel,
-                    onValueChange = { asrModel = it },
-                    label = { Text("语音模型名") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Button(
-                    onClick = { onSave(currentDraft()) },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("保存语音识别设置")
-                }
-            }
-        }
-
         // Serial & Voice Card
         Card(
             colors = CardDefaults.cardColors(containerColor = NocColors.Surface),
@@ -265,12 +188,16 @@ fun SettingsScreen(
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "串口与系统语音设置",
+                    text = "串口与语音",
                     color = NocColors.Emerald,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp
                 )
 
+                Text(
+                    "普通话离线识别 · Vosk\n录音仅在手机内存中处理。松开后请核对文字，点击发送才会提交给助手。",
+                    color = NocColors.TextMuted, fontSize = 13.sp
+                )
                 Text("默认波特率 (8N1)：", fontSize = 12.sp, color = NocColors.TextSecondary)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -339,7 +266,7 @@ fun SettingsScreen(
                         fontSize = 12.sp
                     )
                     Text(
-                        text = "USB OTG Host：${if (compatReport.supportsUsbHost) "支持" else "系统未声明（请检查 OTG 开关）"}  |  系统语音引擎：${if (compatReport.inlineSpeechAvailable || compatReport.speechServicesCount > 0) "可用" else "走弹窗/输入法语音兜底"}",
+                        text = "USB OTG Host：${if (compatReport.supportsUsbHost) "支持" else "系统未声明（请检查 OTG 开关）"}  |  语音输入：内置离线中文",
                         color = NocColors.TextSecondary,
                         fontSize = 11.sp
                     )
