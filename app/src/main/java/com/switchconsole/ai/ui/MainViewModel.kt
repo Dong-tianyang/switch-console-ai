@@ -20,6 +20,12 @@ import com.switchconsole.ai.model.TerminalLine
 import com.switchconsole.ai.model.UsbDeviceSummary
 import com.switchconsole.ai.model.VoiceRecordingState
 import com.switchconsole.ai.serial.ConsoleSessionManager
+import com.switchconsole.ai.serial.ConsoleOutput
+import com.switchconsole.ai.serial.PortSurvey
+import com.switchconsole.ai.serial.PromptDetector
+import com.switchconsole.ai.serial.portDetailCommand
+import com.switchconsole.ai.serial.surveyCommands
+import kotlinx.coroutines.flow.drop
 import com.switchconsole.ai.storage.AuditLogRepository
 import com.switchconsole.ai.storage.SettingsRepository
 import com.switchconsole.ai.storage.SnapshotRepository
@@ -33,6 +39,7 @@ import com.switchconsole.ai.voice.WeChatAudioRecorder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -78,11 +85,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _llmTestStatus = MutableStateFlow<String?>(null)
     val llmTestStatus: StateFlow<String?> = _llmTestStatus.asStateFlow()
 
+    private val _portSurvey = MutableStateFlow(PortSurvey())
+    val portSurvey = _portSurvey.asStateFlow()
+    private var surveyJob: Job? = null
+    private var assistantJob: Job? = null
+
     private var recordingLimit: Job? = null
 
     init {
         voiceController.ttsEnabled = llmConfig.value.ttsEnabled
         refreshDevices()
+        viewModelScope.launch {
+            connectionState.drop(1).collect {
+                if (it !is ConnectionState.Connected) {
+                    surveyJob?.cancel()
+                    _portSurvey.value = PortSurvey()
+                }
+            }
+        }
     }
 
     fun clearToast() {
@@ -98,8 +118,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _btDevices.value = runCatching { BluetoothSppTransport.listPairedDevices(appContext) }.getOrDefault(emptyList())
     }
 
+    private suspend fun resetConsoleActions() {
+        surveyJob?.cancelAndJoin()
+        assistantJob?.cancelAndJoin()
+        aiOrchestrator.startNewConversation()
+        _portSurvey.value = PortSurvey()
+    }
+
+    private fun launchAssistant(action: suspend () -> Unit) {
+        if (assistantJob?.isActive == true || surveyJob?.isActive == true || isInitializing.value) {
+            showToast("请等当前操作完成")
+            return
+        }
+        assistantJob = viewModelScope.launch { action() }
+    }
+
     fun connectUsb(deviceId: Int? = null, baudRate: Int = llmConfig.value.defaultBaudRate) {
         viewModelScope.launch {
+            resetConsoleActions()
             val transport = UsbSerialTransport(appContext, deviceId)
             val res = sessionManager.connect(
                 transport = transport,
@@ -116,6 +152,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun connectBluetooth(address: String) {
         viewModelScope.launch {
+            resetConsoleActions()
             val transport = BluetoothSppTransport(appContext, address)
             val res = sessionManager.connect(
                 transport = transport,
@@ -132,6 +169,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun connectMockSwitch(profile: MockSwitchProfile) {
         viewModelScope.launch {
+            resetConsoleActions()
             val transport = MockSwitchTransport(profile)
             sessionManager.connect(
                 transport = transport,
@@ -144,10 +182,90 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun disconnect() {
         viewModelScope.launch {
-            aiOrchestrator.resetToIdle()
+            resetConsoleActions()
             sessionManager.disconnect()
         }
     }
+
+    private fun canReadDevice(): Boolean {
+        val phase = workflowPhase.value
+        return connectionState.value is ConnectionState.Connected &&
+            !isInitializing.value && phase !is AiWorkflowPhase.Executing &&
+            phase !is AiWorkflowPhase.Verifying && phase !is AiWorkflowPhase.ReconRunning &&
+            phase !is AiWorkflowPhase.ErrorFixing && assistantJob?.isActive != true &&
+            PromptDetector.isCommandReadyPrompt(deviceContext.value.promptMode)
+    }
+
+    fun surveyPorts(full: Boolean) {
+        if (surveyJob?.isActive == true) return
+        if (!canReadDevice()) {
+            showToast("请先登录设备并等当前操作完成")
+            return
+        }
+        val device = deviceContext.value
+        val queries = surveyCommands(device.vendor).let { if (full) it else it.take(1) }
+        surveyJob = viewModelScope.launch {
+            _portSurvey.value = PortSurvey(loading = true, device = device.summaryLabel)
+            val findings = linkedMapOf<String, String>()
+            try {
+                for (query in queries) {
+                    if (!canReadDevice()) break
+                    val response = sessionManager.executeCommand(query.command)
+                    findings[query.label] = when {
+                        response.timedOut -> "设备响应超时"
+                        response.cliError != null -> "命令返回错误，请查看终端"
+                        else -> ConsoleOutput.mask(response.output).trim()
+                    }
+                    if (response.timedOut) break
+                }
+            } finally {
+                if (connectionState.value is ConnectionState.Connected) {
+                    _portSurvey.value = PortSurvey(device = device.summaryLabel, findings = findings,
+                        error = if (findings.size < queries.size) "巡检提前停止，请查看终端。" else null)
+                }
+            }
+        }
+    }
+
+    fun queryPortDetail(port: String) {
+        if (!canReadDevice() || surveyJob?.isActive == true) return
+        if (_portSurvey.value.ports.none { it.name == port }) return
+        val cmd = portDetailCommand(deviceContext.value.vendor, port)
+        surveyJob = viewModelScope.launch {
+            _portSurvey.update { it.copy(loading = true) }
+            try {
+                sessionManager.executeCommand(cmd)
+            } finally {
+                _portSurvey.update { it.copy(loading = false) }
+            }
+        }
+    }
+
+    fun sharePortSurvey(): Intent? = runCatching {
+        val survey = _portSurvey.value
+        val dir = java.io.File(appContext.cacheDir, "exports").apply { mkdirs() }
+        val file = java.io.File(dir, "巡检-${System.currentTimeMillis()}.csv")
+        fun cell(value: String): String {
+            val safe = if (value.trimStart().firstOrNull() in listOf('=', '+', '-', '@')) "'$value" else value
+            return "\"${safe.replace("\"", "\"\"")}\""
+        }
+        fun row(vararg cells: String) = cells.joinToString(",") { cell(it) }
+        file.writeText(buildString {
+            append('\uFEFF')
+            appendLine(row("设备", "巡检时间", "项目", "回显"))
+            val time = java.time.ZonedDateTime.now().toString()
+            survey.findings.forEach { (label, output) ->
+                appendLine(row(survey.device, time, label, output))
+            }
+        })
+        val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", file)
+        Intent(Intent.ACTION_SEND).apply {
+            type = "text/csv"
+            putExtra(Intent.EXTRA_SUBJECT, "设备巡检报告")
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }.getOrNull()
 
     fun switchBaudRate(baudRate: Int) {
         viewModelScope.launch {
@@ -167,6 +285,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun sendManualCommand(cmd: String) {
+        if (cmd.any { it == '\r' || it == '\n' || (it.isISOControl() && it != '\t') }) {
+            showToast("终端一次发送一条命令")
+            return
+        }
+        val phase = workflowPhase.value
+        if (phase is AiWorkflowPhase.Executing || phase is AiWorkflowPhase.Verifying ||
+            phase is AiWorkflowPhase.ReconRunning || isInitializing.value ||
+            assistantJob?.isActive == true || surveyJob?.isActive == true) {
+            showToast("请等当前操作完成")
+            return
+        }
         viewModelScope.launch {
             sessionManager.sendManualLine(cmd)
         }
@@ -201,6 +330,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startNewChat() {
+        if (assistantJob?.isActive == true) return
         aiOrchestrator.startNewConversation()
     }
 
@@ -281,7 +411,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun submitChatInstruction(instruction: String, fromVoice: Boolean = false) {
-        viewModelScope.launch {
+        launchAssistant {
             aiOrchestrator.processUserInstruction(
                 utterance = instruction,
                 llmConfig = llmConfig.value,
@@ -296,7 +426,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showToast("请先连接交换机 Console 口再下发配置")
             return
         }
-        viewModelScope.launch {
+        launchAssistant {
             aiOrchestrator.confirmAndExecuteProposal(
                 proposal = proposal,
                 editedCommands = editedCommands,
@@ -312,7 +442,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun executeSave(saveCommand: String, messageId: String? = null) {
-        viewModelScope.launch {
+        launchAssistant {
             aiOrchestrator.executeSaveConfiguration(
                 saveCommand = saveCommand,
                 messageId = messageId,

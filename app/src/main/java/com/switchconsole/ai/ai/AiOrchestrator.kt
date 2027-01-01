@@ -237,6 +237,10 @@ class AiOrchestrator(
 
     fun triggerSnapshotRollback(snapshot: PortSnapshot, triggerReason: String = "一键回滚端口配置") {
         val device = sessionManager.deviceContext.value
+        if (device.vendor != snapshot.vendor || !device.hostname.equals(snapshot.deviceName, true)) {
+            stop("当前设备与快照中的设备不一致。请核对设备后再回滚。")
+            return
+        }
         val proposal = ChangeProposal(
             userUtterance = triggerReason,
             deviceSummary = "${snapshot.vendor.displayName} · ${snapshot.deviceName}",
@@ -853,6 +857,7 @@ class AiOrchestrator(
         _phase.value = AiWorkflowPhase.Verifying(proposal.targetInterface)
         val verifyOutputs = StringBuilder()
         val verifyErrors = mutableListOf<String>()
+        var verifiedPortConfig: String? = null
         val consoleChange = device.vendor == com.switchconsole.ai.model.SwitchVendor.HUAWEI &&
             executed.any { it.matches(Regex("""(?i)user-interface\s+con(?:sole)?\s*0""")) }
         val verifyCmds = if (consoleChange) listOf("display user-interface console 0")
@@ -867,6 +872,10 @@ class AiOrchestrator(
             val vr = sessionManager.executeCommand(vCmd, timeoutMs = 4500L, autoHandlePager = true)
             verifyOutputs.appendLine(">>> $vCmd")
             verifyOutputs.appendLine(vr.output)
+            if (savedSnapshotId != null && verifiedPortConfig == null &&
+                (vCmd.contains("current-configuration") || vCmd.contains("running-config"))) {
+                verifiedPortConfig = ConsoleOutput.interfaceConfiguration(vr.output, proposal.targetInterface)
+            }
             if (vr.cliError != null) {
                 verifyErrors.add("$vCmd: ${vr.cliError}")
             } else if (vr.timedOut) {
@@ -896,6 +905,9 @@ class AiOrchestrator(
             )
             _phase.value = AiWorkflowPhase.Error(message)
             return
+        }
+        if (savedSnapshotId != null && verifiedPortConfig != null) {
+            snapshotRepository.recordVerifiedConfig(savedSnapshotId, verifiedPortConfig)
         }
         val linkStatus = if (consoleChange) "Console 0 认证模式 " + (auth ?: "未识别") else extractPortStateSummary(verifyText)
         val summary = buildString {

@@ -26,6 +26,12 @@ class SnapshotRepository(private val file: File) {
         persistToDisk(updated)
     }
 
+    fun recordVerifiedConfig(id: String, config: String) {
+        val updated = _snapshots.value.map { if (it.id == id) it.copy(verifiedConfig = config) else it }
+        _snapshots.value = updated
+        persistToDisk(updated)
+    }
+
     fun latestSnapshot(): PortSnapshot? = _snapshots.value.firstOrNull()
 
     fun deleteSnapshot(id: String) {

@@ -51,6 +51,8 @@ class MockSwitchTransport(
     private var pagingDisabled = false
     private var pendingPagedOutput: List<String> = emptyList()
     private var waitingSaveConfirm = false
+    private var waitingAuthConfirm = false
+    private var consolePasswordRequired = true
     private var configMode: String = "EXEC" // EXEC, SYS, INTF, VLAN, SWITCHVLAN
     private var activeInterface: String? = null
     private var currentBaud = 9600
@@ -64,6 +66,9 @@ class MockSwitchTransport(
         vlans.clear()
         vlans.addAll(listOf(1, 10, 30)) // Intentionally omit VLAN 20 to verify auto-creation
         pagingDisabled = false
+        consolePasswordRequired = true
+        waitingSaveConfirm = false
+        waitingAuthConfirm = false
         configMode = "EXEC"
         activeInterface = null
 
@@ -174,6 +179,7 @@ class MockSwitchTransport(
 
         MockSwitchProfile.HUAWEI_VRP -> when (configMode) {
             "SYS" -> "[HUAWEI-S5735]"
+            "CONSOLE" -> "[HUAWEI-S5735-ui-console0]"
             "INTF" -> "[HUAWEI-S5735-${activeInterface ?: "GE0/0/1"}]"
             "VLAN" -> "[HUAWEI-S5735-vlan]"
             else -> "<HUAWEI-S5735>"
@@ -278,6 +284,32 @@ class MockSwitchTransport(
         val cmd = rawCmd.trim()
         val lower = cmd.lowercase()
 
+        if (waitingAuthConfirm) {
+            waitingAuthConfirm = false
+            if (lower == "y") consolePasswordRequired = false
+            emitText("$cmd\r\n${currentPrompt()}")
+            return
+        }
+        if (profile == MockSwitchProfile.HUAWEI_VRP) {
+            when {
+                lower == "display user-interface console 0" -> {
+                    val mode = if (consolePasswordRequired) "P" else "N"
+                    emitText("$cmd\r\n  Idx  Type  Tx/Rx    Modem Privi ActualPrivi Auth\r\n  0    CON 0 9600     -     15    15          $mode\r\n${currentPrompt()}")
+                    return
+                }
+                configMode == "SYS" && lower == "user-interface console 0" -> {
+                    configMode = "CONSOLE"
+                    emitText("$cmd\r\n${currentPrompt()}")
+                    return
+                }
+                configMode == "CONSOLE" && lower == "authentication-mode none" -> {
+                    waitingAuthConfirm = true
+                    emitText("$cmd\r\nChange console authentication mode? [Y/N]")
+                    return
+                }
+            }
+        }
+
         if (waitingSaveConfirm) {
             waitingSaveConfirm = false
             if (lower.startsWith("y")) {
@@ -327,7 +359,7 @@ class MockSwitchTransport(
         if (lower == "quit" || lower == "exit") {
             configMode = when (configMode) {
                 "INTF" -> if (profile == MockSwitchProfile.ZTE_V3) "SWITCHVLAN" else "SYS"
-                "SWITCHVLAN", "VLAN" -> "SYS"
+                "SWITCHVLAN", "VLAN", "CONSOLE" -> "SYS"
                 "SYS" -> "EXEC"
                 else -> "EXEC"
             }
@@ -386,6 +418,15 @@ class MockSwitchTransport(
         emitText("$cmd\r\n% Unrecognized command found at '^' position: $cmd\r\n${currentPrompt()}")
     }
 
+    private fun parseVlanSelection(selection: String): Set<Int> = buildSet {
+        val entries = Regex("""(\d+)(?:\s+to\s+(\d+))?""").findAll(selection)
+        for (entry in entries) {
+            val start = entry.groupValues[1].toIntOrNull()?.takeIf { it in 1..4094 } ?: continue
+            val end = entry.groupValues[2].toIntOrNull()?.takeIf { it in start..4094 } ?: start
+            addAll(start..end)
+        }
+    }
+
     private fun handleInterfaceCommand(port: MockPort, cmd: String, lower: String): String {
         return when (profile) {
             MockSwitchProfile.HUAWEI_VRP -> {
@@ -404,13 +445,15 @@ class MockSwitchTransport(
                         "Info: Port ${port.name} link-type changed to trunk."
                     }
                     lower.startsWith("undo port trunk allow-pass vlan") -> {
-                        if (lower.contains("all")) port.trunkVlans.clear()
-                        else Regex("\\d+").findAll(lower).forEach { port.trunkVlans.remove(it.value.toInt()) }
+                        val selection = lower.removePrefix("undo port trunk allow-pass vlan").trim()
+                        if (selection == "all") port.trunkVlans.clear()
+                        else port.trunkVlans.removeAll(parseVlanSelection(selection))
                         "Info: Removed trunk allowed VLANs on ${port.name}."
                     }
                     lower.startsWith("port trunk allow-pass vlan") -> {
-                        if (lower.contains("all")) port.trunkVlans.addAll(vlans)
-                        else Regex("\\d+").findAll(lower).forEach { port.trunkVlans.add(it.value.toInt()) }
+                        val selection = lower.removePrefix("port trunk allow-pass vlan").trim()
+                        if (selection == "all") port.trunkVlans.addAll(vlans)
+                        else port.trunkVlans.addAll(parseVlanSelection(selection))
                         "Info: Updated trunk allowed VLANs."
                     }
                     lower.startsWith("port default vlan ") -> {
@@ -508,6 +551,9 @@ class MockSwitchTransport(
 
     private fun handleShowOrDisplay(cmd: String, lower: String): String {
         return when {
+            lower == "display cpu-usage" -> "CPU utilization: 8%"
+            lower == "display memory-usage" -> "Memory utilization: 34%"
+            lower == "display temperature" -> "Board 0 temperature: 41 C"
             lower.contains("lldp") || lower.contains("cdp") -> buildLldpOutput()
             lower.contains("vlan") -> buildVlanOutput()
             lower.contains("mac-address") || lower.contains("mac address") || lower.contains("mac ") -> buildMacOutput()

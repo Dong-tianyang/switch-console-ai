@@ -10,6 +10,21 @@ object ConsoleOutput {
         if (match == null) line else "${match.groupValues[1]}<redacted>"
     }
 
+    fun interfaceConfiguration(output: String, target: String): String? {
+        val lines = mask(output).lines()
+        fun normalize(value: String) = value.filterNot { it.isWhitespace() }.lowercase()
+            .replace("gigabitethernet", "ge")
+        val index = lines.indexOfFirst { line ->
+            val trimmed = line.trim()
+            trimmed.startsWith("interface ", true) &&
+                normalize(trimmed.substringAfter(" ")) == normalize(target)
+        }
+        if (index < 0) return null
+        return (listOf(lines[index].trim()) + lines.drop(index + 1).takeWhile {
+            it.isNotBlank() && it.first().isWhitespace() && it.trim() !in setOf("#", "!")
+        }).joinToString("\n") { it.trimEnd() }
+    }
+
     fun consoleAuth(output: String): String? {
         val row = Regex("""(?im)^[ +*]*\d+\s+CON(?:SOLE)?\s*0\s+([^\r\n]+)""").find(output)
         val auth = row?.groupValues?.get(1)?.split(Regex("""\s+"""))?.firstOrNull { it in listOf("N","A","P") }

@@ -21,6 +21,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
@@ -45,6 +47,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -57,6 +61,7 @@ import com.switchconsole.ai.ui.screens.SettingsScreen
 import com.switchconsole.ai.ui.screens.SnapshotsScreen
 import com.switchconsole.ai.ui.theme.NocColors
 import com.switchconsole.ai.ui.theme.SwitchConsoleTheme
+import com.switchconsole.ai.ui.theme.WorkbenchTheme
 
 class MainActivity : ComponentActivity() {
 
@@ -159,6 +164,9 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
     val auditEntries by viewModel.auditEntries.collectAsState()
     val usbDevices by viewModel.usbDevices.collectAsState()
     val btDevices by viewModel.btDevices.collectAsState()
+    val portSurvey by viewModel.portSurvey.collectAsState()
+    val wide = LocalConfiguration.current.screenWidthDp >= 600
+    val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val toastMsg by viewModel.toastMessage.collectAsState()
     val llmTestStatus by viewModel.llmTestStatus.collectAsState()
     val compatReport = remember { viewModel.inspectDeviceCompat() }
@@ -198,7 +206,7 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
         containerColor = NocColors.Background,
         contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
-            NavigationBar(containerColor = NocColors.Surface) {
+            if ((!wide || currentTab != 0) && !imeOpen) NavigationBar(containerColor = NocColors.Surface) {
                 NavigationBarItem(
                     selected = currentTab == 0,
                     onClick = { currentTab = 0 },
@@ -230,57 +238,62 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
                 .imePadding()
         ) {
             when (currentTab) {
-                0 -> ConsoleScreen(
-                    connectionState = connectionState,
-                    deviceContext = deviceContext,
-                    terminalLines = terminalLines,
-                    chatMessages = chatMessages,
-                    voiceRecording = voiceRecording,
-                    ttsEnabled = llmConfig.ttsEnabled,
-                    isInitializing = isInitializing,
-                    workflowPhase = workflowPhase,
-                    hasAudioPermission = hasAudioPermission,
-                    onRequestAudioPermission = {
-                        audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    },
-                    onOpenConnectionDialog = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-                        ) {
-                            btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                0 -> WorkbenchTheme {
+                    ConsoleScreen(
+                        connectionState = connectionState,
+                        deviceContext = deviceContext,
+                        terminalLines = terminalLines,
+                        chatMessages = chatMessages,
+                        voiceRecording = voiceRecording,
+                        ttsEnabled = llmConfig.ttsEnabled,
+                        isInitializing = isInitializing,
+                        workflowPhase = workflowPhase,
+                        hasAudioPermission = hasAudioPermission,
+                        onRequestAudioPermission = {
+                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        },
+                        onOpenConnectionDialog = {
+                            viewModel.refreshDevices()
+                            showConnectionDialog = true
+                        },
+                        onDisconnect = { viewModel.disconnect() },
+                        onSwitchBaudRate = { viewModel.switchBaudRate(it) },
+                        onReInitDevice = { viewModel.reInitializeDevice() },
+                        onSendManualCommand = { viewModel.sendManualCommand(it) },
+                        onSendEnter = { viewModel.sendEnter() },
+                        onSendCtrlC = { viewModel.sendCtrlC() },
+                        onSendQuestionMark = { viewModel.sendQuestionMark() },
+                        onSendTab = { viewModel.sendTab() },
+                        onClearTerminal = { viewModel.clearTerminal() },
+                        onTriggerLatestRollback = { viewModel.triggerLatestRollback() },
+                        onStartWeChatVoice = { viewModel.startWeChatVoiceRecording() },
+                        onSetVoiceCancelHover = { viewModel.setVoiceCancelHover(it) },
+                        onFinishWeChatVoice = { viewModel.finishWeChatVoiceRecording() },
+                        onCancelWeChatVoice = { viewModel.cancelWeChatVoiceRecording() },
+                        onSubmitChatText = { viewModel.submitChatInstruction(it, fromVoice = false) },
+                        onConfirmProposal = { prop, cmds -> viewModel.confirmProposal(prop, cmds) },
+                        onCancelProposal = { id -> viewModel.cancelProposal(id) },
+                        onSaveConfig = { saveCmd, msgId -> viewModel.executeSave(saveCmd, msgId) },
+                        onNewChat = { viewModel.startNewChat() },
+                        onToggleTts = { viewModel.toggleTtsEnabled() },
+                        onTranscriptConsumed = viewModel::consumeTranscript,
+                        onOpenSnapshots = { currentTab = 1 },
+                        onOpenAudit = { currentTab = 2 },
+                        onOpenSettings = { currentTab = 3 },
+                        portSurvey = portSurvey,
+                        onSurvey = viewModel::surveyPorts,
+                        onPortDetail = viewModel::queryPortDetail,
+                        onShareSurvey = {
+                            val report = viewModel.sharePortSurvey()
+                            if (report == null) viewModel.showToast("无法生成巡检报告")
+                            else context.startActivity(Intent.createChooser(report, "导出巡检报告"))
                         }
-                        viewModel.refreshDevices()
-                        showConnectionDialog = true
-                    },
-                    onQuickConnectUsb = {
-                        viewModel.refreshDevices()
-                        viewModel.connectUsb()
-                    },
-                    onDisconnect = { viewModel.disconnect() },
-                    onSwitchBaudRate = { viewModel.switchBaudRate(it) },
-                    onReInitDevice = { viewModel.reInitializeDevice() },
-                    onSendManualCommand = { viewModel.sendManualCommand(it) },
-                    onSendEnter = { viewModel.sendEnter() },
-                    onSendCtrlC = { viewModel.sendCtrlC() },
-                    onSendQuestionMark = { viewModel.sendQuestionMark() },
-                    onSendTab = { viewModel.sendTab() },
-                    onClearTerminal = { viewModel.clearTerminal() },
-                    onTriggerLatestRollback = { viewModel.triggerLatestRollback() },
-                    onStartWeChatVoice = { viewModel.startWeChatVoiceRecording() },
-                    onSetVoiceCancelHover = { viewModel.setVoiceCancelHover(it) },
-                    onFinishWeChatVoice = { viewModel.finishWeChatVoiceRecording() },
-                    onCancelWeChatVoice = { viewModel.cancelWeChatVoiceRecording() },
-                    onSubmitChatText = { viewModel.submitChatInstruction(it, fromVoice = false) },
-                    onConfirmProposal = { prop, cmds -> viewModel.confirmProposal(prop, cmds) },
-                    onCancelProposal = { id -> viewModel.cancelProposal(id) },
-                    onSaveConfig = { saveCmd, msgId -> viewModel.executeSave(saveCmd, msgId) },
-                    onNewChat = { viewModel.startNewChat() },
-                    onToggleTts = { viewModel.toggleTtsEnabled() },
-                    onTranscriptConsumed = viewModel::consumeTranscript
-                )
+                    )
+                }
 
                 1 -> SnapshotsScreen(
                     snapshots = snapshots,
@@ -325,6 +338,11 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
             onConnectUsb = { devId, baud -> viewModel.connectUsb(devId, baud) },
             onConnectMock = { profile -> viewModel.connectMockSwitch(profile) },
             onConnectBluetooth = { addr -> viewModel.connectBluetooth(addr) },
+            onRequestBluetooth = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                }
+            },
             onDisconnect = { viewModel.disconnect() },
             onDismiss = { showConnectionDialog = false }
         )

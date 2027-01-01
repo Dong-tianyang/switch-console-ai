@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.switchconsole.ai.model.PortSnapshot
+import com.switchconsole.ai.serial.ConsoleOutput
 import com.switchconsole.ai.ui.theme.NocColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -117,11 +118,29 @@ fun SnapshotsScreen(
                                 Column {
                                     Text("修改前原配置：", color = NocColors.Emerald, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                     Text(
-                                        text = snap.previousConfig,
+                                        text = ConsoleOutput.mask(snap.previousConfig),
                                         fontFamily = FontFamily.Monospace,
                                         fontSize = 11.sp,
                                         color = NocColors.TextSecondary
                                     )
+                                }
+                            }
+
+                            snap.verifiedConfig?.let { after ->
+                                val before = ConsoleOutput.interfaceConfiguration(snap.previousConfig, snap.interfaceName)
+                                if (before != null) {
+                                    val oldLines = before.lines().map(String::trim)
+                                    val newLines = after.lines().map(String::trim)
+                                    val diff = (oldLines - newLines.toSet()).map { "− $it" to NocColors.Crimson } +
+                                        (newLines - oldLines.toSet()).map { "+ $it" to NocColors.Emerald }
+                                    Text("变更对比", color = NocColors.TextPrimary, fontSize = 12.sp)
+                                    if (diff.isEmpty()) Text("设备回读的配置行与快照一致", color = NocColors.TextSecondary, fontSize = 11.sp)
+                                    diff.forEach { (line, color) ->
+                                        Text(line, color = color, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                    }
+                                } else {
+                                    Text("变更后回读", color = NocColors.TextPrimary, fontSize = 12.sp)
+                                    Text(after, color = NocColors.TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                                 }
                             }
 

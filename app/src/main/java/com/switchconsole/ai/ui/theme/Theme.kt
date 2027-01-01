@@ -2,6 +2,7 @@ package com.switchconsole.ai.ui.theme
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
@@ -47,6 +48,39 @@ private val NocDarkColorScheme = darkColorScheme(
 fun SwitchConsoleTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = NocDarkColorScheme,
+        content = content
+    )
+}
+
+
+internal object WorkbenchColors {
+    val Background = Color(0xFFF5F7FA)
+    val Surface = Color.White
+    val SurfaceVariant = Color(0xFFE5EDFA)
+    val TerminalBg = Color(0xFFF2F6FB)
+    val Border = Color(0xFFD6DFEB)
+    val Cyan = Color(0xFF1B58CB)
+    val Emerald = Color(0xFF087555)
+    val Amber = Color(0xFF8C510C)
+    val Crimson = Color(0xFFAC342E)
+    val Purple = Color(0xFF3F5C81)
+    val TextPrimary = Color(0xFF192736)
+    val TextSecondary = Color(0xFF455569)
+    val TextMuted = Color(0xFF617185)
+}
+
+@Composable
+internal fun WorkbenchTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = lightColorScheme(
+            primary = WorkbenchColors.Cyan,
+            secondary = WorkbenchColors.Emerald,
+            surface = WorkbenchColors.Surface,
+            onSurface = WorkbenchColors.TextPrimary,
+            surfaceVariant = WorkbenchColors.SurfaceVariant,
+            onSurfaceVariant = WorkbenchColors.TextSecondary,
+            outline = WorkbenchColors.Border,
+        ),
         content = content
     )
 }

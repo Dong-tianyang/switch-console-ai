@@ -190,7 +190,8 @@ data class PortSnapshot(
     val previousConfig: String,
     val rollbackCommands: List<String>,
     val appliedCommands: List<String>,
-    val userUtterance: String
+    val userUtterance: String,
+    val verifiedConfig: String? = null
 )
 
 enum class AuditCategory(val label: String) {

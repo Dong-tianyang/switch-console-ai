@@ -20,7 +20,7 @@ object PromptDetector {
         RegexOption.IGNORE_CASE
     )
     private val CONFIRM_REGEX = Regex(
-        "(\\[Y/N\\]|\\(y/n\\)|Are you sure|Continue\\?\\s*\\[)",
+        "(\\[\\s*Y\\s*/\\s*N\\s*\\]|\\(y/n\\)|Are you sure|Continue\\?\\s*\\[)",
         RegexOption.IGNORE_CASE
     )
     private val LOGIN_REGEX = Regex(

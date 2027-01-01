@@ -252,7 +252,17 @@ class EndToEndAcceptanceTest {
         val result = (donePhase as AiWorkflowPhase.ExecutionCompleted).result
         assertTrue(result.verificationOutput.contains("port link-type access"))
         assertTrue(result.verificationOutput.contains("port default vlan 20"))
-        assertTrue(snapshotRepo.latestSnapshot() != null)
+        val snapshot = checkNotNull(snapshotRepo.latestSnapshot())
+        assertTrue(snapshot.verifiedConfig.orEmpty().contains("port default vlan 20"))
+
+        orchestrator.triggerSnapshotRollback(snapshot)
+        val rollback = (orchestrator.phase.value as AiWorkflowPhase.ProposingChange).proposal
+        orchestrator.confirmAndExecuteProposal(rollback, rollback.commands, testConfig)
+        val rolledBack = orchestrator.phase.value as AiWorkflowPhase.ExecutionCompleted
+        assertTrue(rolledBack.result.verificationOutput.contains("port link-type trunk"))
+        assertTrue(rolledBack.result.verificationOutput, rolledBack.result.verificationOutput.contains("port trunk allow-pass vlan 10 30"))
+        orchestrator.executeSaveConfiguration(rolledBack.saveCommand)
+        assertTrue(orchestrator.chatMessages.value.any { it.text.contains("已执行保存配置") })
 
         session.disconnect()
     }

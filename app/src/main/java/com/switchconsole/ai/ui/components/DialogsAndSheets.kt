@@ -52,6 +52,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -551,6 +552,7 @@ fun ConnectionDialog(
     onConnectUsb: (Int?, Int) -> Unit,
     onConnectMock: (MockSwitchProfile) -> Unit,
     onConnectBluetooth: (String) -> Unit,
+    onRequestBluetooth: () -> Unit,
     onDisconnect: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -752,6 +754,7 @@ fun ConnectionDialog(
                                                 onConnectMock(profile)
                                                 onDismiss()
                                             },
+                                            modifier = Modifier.testTag("connect-${profile.name}"),
                                             colors = ButtonDefaults.buttonColors(containerColor = NocColors.Cyan, contentColor = Color.Black)
                                         ) {
                                             Text("立即连接", fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -762,6 +765,7 @@ fun ConnectionDialog(
                         }
 
                         2 -> {
+                            TextButton(onClick = onRequestBluetooth) { Text("授权访问蓝牙设备") }
                             Text(
                                 text = "已配对的蓝牙串口适配器（SPP / RFCOMM）：",
                                 fontSize = 12.sp,

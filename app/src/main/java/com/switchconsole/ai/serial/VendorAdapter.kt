@@ -144,7 +144,7 @@ object VendorAdapter {
     private fun extractModel(text: String, vendor: SwitchVendor): String {
         val patterns = when (vendor) {
             SwitchVendor.HUAWEI -> listOf(
-                Regex("HUAWEI\\s+([A-Z0-9-]+(?:-[A-Z0-9]+)*)", RegexOption.IGNORE_CASE),
+                Regex("HUAWEI\\s+([A-Z]+[0-9][A-Z0-9-]*)", RegexOption.IGNORE_CASE),
                 Regex("\\((S\\d{4}[A-Z0-9-]*)\\s+V\\d+", RegexOption.IGNORE_CASE)
             )
             SwitchVendor.H3C -> listOf(
