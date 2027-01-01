@@ -15,7 +15,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -89,7 +88,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.TextFieldValue
-import com.switchconsole.ai.model.SwitchVendor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
@@ -155,6 +153,10 @@ fun ConsoleScreen(
     onOpenSettings: () -> Unit,
     portSurvey: PortSurvey,
     onSurvey: (Boolean) -> Unit,
+    consoleShortcutBusy: Boolean,
+    onViewConfig: () -> Unit,
+    onPreviousView: () -> Unit,
+    onExportConfig: () -> Unit,
     onPortDetail: (String) -> Unit,
     onShareSurvey: () -> Unit
 ) {
@@ -367,18 +369,6 @@ fun ConsoleScreen(
                     }
                 }
 
-                if (!compact && !imeVisible && !voiceInputMode && deviceContext.vendor == SwitchVendor.HUAWEI &&
-                    com.switchconsole.ai.serial.PromptDetector.isCommandReadyPrompt(deviceContext.promptMode)) {
-                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { stageRequest("查看 Console 口认证方式") }) {
-                            Text("查看串口认证")
-                        }
-                        TextButton(onClick = { stageRequest("取消 Console 口登录密码") }) {
-                            Text("取消串口密码")
-                        }
-                    }
-                }
-
                 Surface(
                     color = WorkbenchColors.Surface,
                     tonalElevation = 4.dp,
@@ -526,6 +516,8 @@ fun ConsoleScreen(
                 TerminalPane(
                     lines = terminalLines, listState = terminalListState, compact = imeVisible && compact,
                     device = deviceContext, isConnected = isConnected, isInitializing = isInitializing,
+                    shortcutBusy = consoleShortcutBusy, onViewConfig = onViewConfig,
+                    onPreviousView = onPreviousView, onExportConfig = onExportConfig,
                     wrapLines = wrapLines, fontSize = terminalFont,
                     onWrap = { wrapLines = !wrapLines },
                     onResize = { terminalFont = (terminalFont + it).coerceIn(10, 24) },

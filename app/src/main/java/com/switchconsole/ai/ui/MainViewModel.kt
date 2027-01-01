@@ -2,6 +2,7 @@ package com.switchconsole.ai.ui
 
 import android.app.Application
 import android.content.Intent
+import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -16,6 +17,7 @@ import com.switchconsole.ai.model.DeviceContext
 import com.switchconsole.ai.model.LlmConfig
 import com.switchconsole.ai.model.MockSwitchProfile
 import com.switchconsole.ai.model.PortSnapshot
+import com.switchconsole.ai.model.PromptMode
 import com.switchconsole.ai.model.TerminalLine
 import com.switchconsole.ai.model.UsbDeviceSummary
 import com.switchconsole.ai.model.VoiceRecordingState
@@ -23,6 +25,7 @@ import com.switchconsole.ai.serial.ConsoleSessionManager
 import com.switchconsole.ai.serial.ConsoleOutput
 import com.switchconsole.ai.serial.PortSurvey
 import com.switchconsole.ai.serial.PromptDetector
+import com.switchconsole.ai.serial.VendorAdapter
 import com.switchconsole.ai.serial.portDetailCommand
 import com.switchconsole.ai.serial.surveyCommands
 import kotlinx.coroutines.flow.drop
@@ -46,6 +49,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -89,6 +93,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val portSurvey = _portSurvey.asStateFlow()
     private var surveyJob: Job? = null
     private var assistantJob: Job? = null
+
+    private val _configExportName = MutableStateFlow<String?>(null)
+    val configExportName = _configExportName.asStateFlow()
+    private var pendingConfig: String? = null
+    private val _consoleShortcutBusy = MutableStateFlow(false)
+    val consoleShortcutBusy = _consoleShortcutBusy.asStateFlow()
 
     private var recordingLimit: Job? = null
 
@@ -194,6 +204,81 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             phase !is AiWorkflowPhase.Verifying && phase !is AiWorkflowPhase.ReconRunning &&
             phase !is AiWorkflowPhase.ErrorFixing && assistantJob?.isActive != true &&
             PromptDetector.isCommandReadyPrompt(deviceContext.value.promptMode)
+    }
+
+    private fun launchConsoleShortcut(action: suspend () -> Unit) {
+        if (surveyJob?.isActive == true || !canReadDevice()) {
+            showToast("请先登录设备并等当前操作完成")
+            return
+        }
+        surveyJob = viewModelScope.launch {
+            _consoleShortcutBusy.value = true
+            try {
+                action()
+            } finally {
+                _consoleShortcutBusy.value = false
+            }
+        }
+    }
+
+    fun readConfiguration(export: Boolean) {
+        val device = deviceContext.value
+        val command = VendorAdapter.runningConfigCommand(device.vendor)
+        if (command == null) {
+            showToast("请先识别交换机厂商")
+            return
+        }
+        if (export && pendingConfig != null) return
+        launchConsoleShortcut {
+            if (export) sessionManager.appendSystemLine("正在读取整机配置，完成后请选择本机保存位置。")
+            val response = sessionManager.readRunningConfiguration(command, displayInTerminal = !export)
+            val config = ConsoleOutput.runningConfiguration(response)
+            if (config == null || connectionState.value !is ConnectionState.Connected) {
+                val message = if (export) "未收到完整配置，未生成备份。" else "未收到完整配置，请查看终端回显。"
+                sessionManager.appendSystemLine(message)
+                showToast(message)
+            } else if (export) {
+                pendingConfig = config
+                val name = device.hostname.ifBlank { "switch" }.replace(Regex("[^a-zA-Z0-9_.-]"), "_")
+                val time = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
+                _configExportName.value = "$name-running-config-$time.txt"
+            }
+        }
+    }
+
+    fun configPickerOpened() { _configExportName.value = null }
+
+    fun finishConfigExport(uri: Uri?) {
+        val config = pendingConfig
+        pendingConfig = null
+        _configExportName.value = null
+        if (uri == null || config == null) return
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    val stream = appContext.contentResolver.openOutputStream(uri, "wt")
+                        ?: error("无法打开目标文件")
+                    stream.bufferedWriter(Charsets.UTF_8).use { it.write(config) }
+                }.isSuccess
+            }
+            val message = if (saved) "整机配置已保存到本机" else "写入失败，请重新备份"
+            sessionManager.appendSystemLine(message)
+            showToast(message)
+        }
+    }
+
+    fun returnToPreviousView() {
+        val device = deviceContext.value
+        if (device.promptMode != PromptMode.CONFIG) return
+        val command = VendorAdapter.previousViewCommand(device.vendor) ?: return
+        launchConsoleShortcut {
+            val result = sessionManager.executeCommand(command)
+            if (result.detectedPrompt?.mode == PromptMode.CONFIRM_PROMPT) {
+                showToast("设备正在等待确认，请先检查终端提示")
+            } else if (result.timedOut || result.cliError != null) {
+                showToast("未能确认已返回上一级，请查看终端")
+            }
+        }
     }
 
     fun surveyPorts(full: Boolean) {
@@ -302,24 +387,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun sendCtrlC() {
+        if (_consoleShortcutBusy.value) return
         viewModelScope.launch {
             sessionManager.sendRawControl(byteArrayOf(0x03), "Ctrl+C")
         }
     }
 
     fun sendEnter() {
+        if (_consoleShortcutBusy.value) return
         viewModelScope.launch {
             sessionManager.sendRawControl("\r\n".toByteArray(), "Enter")
         }
     }
 
     fun sendTab() {
+        if (_consoleShortcutBusy.value) return
         viewModelScope.launch {
             sessionManager.sendRawControl("\t".toByteArray(), "Tab")
         }
     }
 
     fun sendQuestionMark() {
+        if (_consoleShortcutBusy.value) return
         viewModelScope.launch {
             sessionManager.sendRawControl("?".toByteArray(), "?")
         }

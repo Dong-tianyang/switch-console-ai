@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.switchconsole.ai.model.*
 import com.switchconsole.ai.serial.ConsoleOutput
+import com.switchconsole.ai.serial.PromptDetector
 import com.switchconsole.ai.serial.VendorAdapter
 import com.switchconsole.ai.serial.surveyCommands
 import com.switchconsole.ai.ui.theme.NocColors
@@ -52,10 +53,14 @@ private val TerminalBar = Color(0xFF192633)
 @Composable
 internal fun TerminalPane(
     lines: List<TerminalLine>, listState: LazyListState, compact: Boolean, device: DeviceContext, isConnected: Boolean, isInitializing: Boolean,
+    shortcutBusy: Boolean, onViewConfig: () -> Unit, onPreviousView: () -> Unit, onExportConfig: () -> Unit,
     wrapLines: Boolean, fontSize: Int, onWrap: () -> Unit, onResize: (Int) -> Unit,
     onConnect: () -> Unit, onSendCommand: (String) -> Unit, onEnter: () -> Unit,
     onInterrupt: () -> Unit, onHelp: () -> Unit, onTab: () -> Unit, onClear: () -> Unit, onRollback: () -> Unit
 ) {
+    val ready = isConnected && !isInitializing && !shortcutBusy
+    val configAvailable = ready && VendorAdapter.runningConfigCommand(device.vendor) != null &&
+        PromptDetector.isCommandReadyPrompt(device.promptMode)
     val clipboard = LocalClipboardManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -69,7 +74,7 @@ internal fun TerminalPane(
     }
     fun stage(text: String) { draft = TextFieldValue(text, TextRange(text.length)) }
     fun send() {
-        if (!isConnected || isInitializing) return
+        if (!ready) return
         val command = draft.text
         if (command.isEmpty()) {
             onEnter()
@@ -143,6 +148,23 @@ internal fun TerminalPane(
             }
         }
 
+        if (!compact) {
+            if (shortcutBusy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+            Row(
+                Modifier.fillMaxWidth().background(TerminalBar)
+                    .horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                TextButton(onClick = onViewConfig, enabled = configAvailable) { Text("查看当前配置", fontSize = 12.sp) }
+                TextButton(
+                    onClick = onPreviousView,
+                    enabled = ready && device.promptMode == PromptMode.CONFIG &&
+                        VendorAdapter.previousViewCommand(device.vendor) != null
+                ) { Text("返回上一级", fontSize = 12.sp) }
+                TextButton(onClick = onExportConfig, enabled = configAvailable) { Text("保存到本机", fontSize = 12.sp) }
+            }
+        }
+
         Row(
             Modifier.fillMaxWidth().heightIn(min = 44.dp).background(TerminalBar).padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)
@@ -182,7 +204,7 @@ internal fun TerminalPane(
                     }
                 }
             }
-            IconButton(onClick = { send() }, enabled = isConnected && !isInitializing, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = { send() }, enabled = ready, modifier = Modifier.size(36.dp)) {
                 Icon(Icons.AutoMirrored.Filled.Send, "发送 CLI")
             }
         }

@@ -50,6 +50,20 @@ object VendorAdapter {
         SwitchVendor.CISCO, SwitchVendor.GENERIC, SwitchVendor.UNKNOWN -> "write memory"
     }
 
+    fun runningConfigCommand(vendor: SwitchVendor): String? = when (vendor) {
+        SwitchVendor.HUAWEI, SwitchVendor.H3C -> "display current-configuration"
+        SwitchVendor.ZTE_V2, SwitchVendor.ZTE_V3, SwitchVendor.CISCO, SwitchVendor.RUIJIE,
+        SwitchVendor.GENERIC -> "show running-config"
+        SwitchVendor.UNKNOWN -> null
+    }
+
+    fun previousViewCommand(vendor: SwitchVendor): String? = when (vendor) {
+        SwitchVendor.HUAWEI, SwitchVendor.H3C -> "quit"
+        SwitchVendor.ZTE_V2, SwitchVendor.ZTE_V3, SwitchVendor.CISCO, SwitchVendor.RUIJIE,
+        SwitchVendor.GENERIC -> "exit"
+        SwitchVendor.UNKNOWN -> null
+    }
+
     fun exitToExecCommand(vendor: SwitchVendor, currentMode: PromptMode): String? {
         if (currentMode != PromptMode.CONFIG) return null
         return when (vendor) {

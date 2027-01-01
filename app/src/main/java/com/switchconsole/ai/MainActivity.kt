@@ -164,6 +164,8 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
     val auditEntries by viewModel.auditEntries.collectAsState()
     val usbDevices by viewModel.usbDevices.collectAsState()
     val btDevices by viewModel.btDevices.collectAsState()
+    val configExportName by viewModel.configExportName.collectAsState()
+    val consoleShortcutBusy by viewModel.consoleShortcutBusy.collectAsState()
     val portSurvey by viewModel.portSurvey.collectAsState()
     val wide = LocalConfiguration.current.screenWidthDp >= 600
     val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -193,6 +195,25 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) viewModel.refreshDevices()
+    }
+
+    val configExportContract = remember {
+        object : ActivityResultContracts.CreateDocument("text/plain") {
+            override fun createIntent(context: Context, input: String): Intent =
+                super.createIntent(context, input).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+        }
+    }
+    val configExportLauncher = rememberLauncherForActivityResult(configExportContract, viewModel::finishConfigExport)
+    LaunchedEffect(configExportName) {
+        configExportName?.let {
+            viewModel.configPickerOpened()
+            try {
+                configExportLauncher.launch(it)
+            } catch (_: android.content.ActivityNotFoundException) {
+                viewModel.finishConfigExport(null)
+                viewModel.showToast("未找到安卓文件选择器")
+            }
+        }
     }
 
     LaunchedEffect(toastMsg) {
@@ -286,6 +307,10 @@ private fun SwitchConsoleApp(viewModel: MainViewModel) {
                         onOpenSettings = { currentTab = 3 },
                         portSurvey = portSurvey,
                         onSurvey = viewModel::surveyPorts,
+                        consoleShortcutBusy = consoleShortcutBusy,
+                        onViewConfig = { viewModel.readConfiguration(export = false) },
+                        onPreviousView = viewModel::returnToPreviousView,
+                        onExportConfig = { viewModel.readConfiguration(export = true) },
                         onPortDetail = viewModel::queryPortDetail,
                         onShareSurvey = {
                             val report = viewModel.sharePortSurvey()

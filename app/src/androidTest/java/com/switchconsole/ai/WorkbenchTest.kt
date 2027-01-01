@@ -3,6 +3,7 @@ package com.switchconsole.ai
 import android.content.ClipDescription
 import android.content.Context
 import android.graphics.Bitmap
+import android.view.accessibility.AccessibilityNodeInfo
 import java.io.File
 import android.content.res.Configuration
 import androidx.compose.ui.test.*
@@ -91,7 +92,7 @@ class WorkbenchTest {
         ui.onNodeWithText("读端口").performClick()
         waitFor(hasText("3 个端口", substring = true))
         ui.onNodeWithText("GE0/0/1", substring = false).performClick()
-        waitFor(hasText("> display interface GigabitEthernet0/0/1"))
+        waitFor(hasText("Optical/Transceiver:", substring = true))
         waitFor(hasText("巡检") and isEnabled())
         ui.onNodeWithText("巡检").performClick()
         ui.waitUntil(20_000) {
@@ -136,6 +137,41 @@ class WorkbenchTest {
         ui.onNodeWithText("端口", substring = false).performClick()
         ui.onNodeWithText("读端口").performClick()
         waitFor(hasText("3 个端口", substring = true))
+    }
+
+    @Test fun terminalShortcutsInspectStepBackAndSaveLocalFile() {
+        connect("HUAWEI_VRP", "<HUAWEI")
+        ui.onNodeWithText("查看串口认证").assertDoesNotExist()
+        ui.onNodeWithText("取消串口密码").assertDoesNotExist()
+        ui.onNodeWithText("返回上一级").assertIsNotEnabled()
+        ui.onNodeWithText("查看当前配置").performClick()
+        waitFor(hasText("port trunk allow-pass vlan", substring = true))
+        waitFor(hasText("查看当前配置") and isEnabled())
+
+        val terminal = ui.onNodeWithTag("terminal-input")
+        terminal.performTextInput("system-view")
+        terminal.performImeAction()
+        waitFor(hasText("[HUAWEI-S5735]"))
+        terminal.performTextInput("interface GigabitEthernet0/0/1")
+        terminal.performImeAction()
+        waitFor(hasText("[HUAWEI-S5735-GigabitEthernet0/0/1]"))
+        ui.onNodeWithText("返回上一级").performClick()
+        waitFor(hasText("[HUAWEI-S5735]"))
+        waitFor(hasText("返回上一级") and isEnabled())
+        ui.onNodeWithText("返回上一级").performClick()
+        waitFor(hasText("返回上一级") and isNotEnabled())
+        waitFor(hasText("保存到本机") and isEnabled())
+
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        ui.onNodeWithText("保存到本机").performClick()
+        var saveButton: AccessibilityNodeInfo? = null
+        ui.waitUntil(12_000) {
+            saveButton = automation.rootInActiveWindow?.findAccessibilityNodeInfosByText("Save")
+                ?.firstOrNull { it.text?.toString().equals("Save", true) && it.isClickable && it.isEnabled }
+            saveButton != null
+        }
+        assertTrue(checkNotNull(saveButton).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        waitFor(hasText("整机配置已保存到本机", substring = false))
     }
 
     @Test fun bundledMandarinDecoderRunsOnAndroid() = runBlocking {

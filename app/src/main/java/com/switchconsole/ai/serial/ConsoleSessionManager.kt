@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicLong
+import java.io.ByteArrayOutputStream
 
 data class CommandResponse(
     val command: String,
@@ -66,6 +67,8 @@ class ConsoleSessionManager(
     private val captureBuffer = StringBuilder()
     private var captureRawBytes = mutableListOf<Byte>()
     private var lastRxTimestampMs: Long = 0L
+    private var backupBytes: ByteArrayOutputStream? = null
+    private var backupOverflow = false
 
     // Rolling line builder for terminal display
     private val partialLine = StringBuilder()
@@ -272,12 +275,43 @@ class ConsoleSessionManager(
         return executeCommandInternal(command, timeoutMs, autoHandlePager, echoToTerminal = true)
     }
 
+    suspend fun readRunningConfiguration(command: String, displayInTerminal: Boolean): CommandResponse =
+        commandMutex.withLock {
+            if (!displayInTerminal) synchronized(captureLock) {
+                backupBytes = ByteArrayOutputStream()
+                backupOverflow = false
+            }
+            try {
+                captureCommand(
+                    command, timeoutMs = 120_000L, autoHandlePager = true,
+                    echoToTerminal = displayInTerminal, auditOutput = false, maxPagerPages = 200
+                )
+            } finally {
+                if (!displayInTerminal) synchronized(captureLock) {
+                    backupBytes = null
+                    captureBuffer.clear()
+                    captureRawBytes.clear()
+                }
+            }
+        }
+
     private suspend fun executeCommandInternal(
         command: String,
         timeoutMs: Long,
         autoHandlePager: Boolean,
         echoToTerminal: Boolean
     ): CommandResponse = commandMutex.withLock {
+        captureCommand(command, timeoutMs, autoHandlePager, echoToTerminal)
+    }
+
+    private suspend fun captureCommand(
+        command: String,
+        timeoutMs: Long,
+        autoHandlePager: Boolean,
+        echoToTerminal: Boolean,
+        auditOutput: Boolean = true,
+        maxPagerPages: Int = 25
+    ): CommandResponse {
         val transport = activeTransport ?: return CommandResponse(
             command = command,
             output = "",
@@ -331,9 +365,10 @@ class ConsoleSessionManager(
                 Triple(captureBuffer.substring((captureBuffer.length - 512).coerceAtLeast(0)),
                     captureBuffer.length, System.currentTimeMillis() - lastRxTimestampMs)
             }
+            if (synchronized(captureLock) { backupBytes != null && backupOverflow }) break
             val d = PromptDetector.detect(snapshot)
 
-            if (autoHandlePager && d?.mode == PromptMode.MORE_PAGER && length != lastPagerEnd && pagerSentCount < 25) {
+            if (autoHandlePager && d?.mode == PromptMode.MORE_PAGER && length != lastPagerEnd && pagerSentCount < maxPagerPages) {
                 lastPagerEnd = length
                 pagerSentCount++
                 transport.write(" ".toByteArray(Charsets.US_ASCII))
@@ -359,7 +394,9 @@ class ConsoleSessionManager(
             delay(80)
         }
 
-        val rawOutput = synchronized(captureLock) { captureBuffer.toString() }
+        val rawOutput = synchronized(captureLock) {
+            backupBytes?.toString(Charsets.UTF_8.name()) ?: captureBuffer.toString()
+        }
         val cleaned = AnsiStripper.stripMoreArtifacts(AnsiStripper.clean(rawOutput)).trim()
         if (command.endsWith("?") && timedOut) {
             detected = PromptDetector.detect(cleaned)
@@ -390,11 +427,11 @@ class ConsoleSessionManager(
                 vendor = _deviceContext.value.vendor.displayName,
                 category = AuditCategory.SERIAL_IO,
                 summary = "CLI: $command" + if (cliError != null) " [报错]" else "",
-                detail = ConsoleOutput.mask(cleaned).take(1500)
+                detail = if (auditOutput) ConsoleOutput.mask(cleaned).take(1500) else ""
             )
         }
 
-        CommandResponse(
+        return CommandResponse(
             command = command,
             output = cleaned,
             detectedPrompt = detected,
@@ -459,6 +496,11 @@ class ConsoleSessionManager(
                 for (b in bytes) captureRawBytes.add(b)
             }
             lastRxTimestampMs = System.currentTimeMillis()
+            backupBytes?.let {
+                if (it.size() + bytes.size > 8 * 1024 * 1024) backupOverflow = true
+                if (!backupOverflow) it.write(bytes)
+                return
+            }
         }
 
         val cleaned = AnsiStripper.clean(text)
